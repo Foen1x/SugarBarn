@@ -1,0 +1,889 @@
+import AppKit
+import FileCore
+import QuickLookThumbnailing
+import SwiftUI
+
+@MainActor
+protocol FileInputSurface: AnyObject {
+    var actions: FileSurface.Coordinator? { get set }
+}
+
+final class FileTable: NSTableView, FileInputSurface {
+    weak var actions: FileSurface.Coordinator?
+    override func becomeFirstResponder() -> Bool {
+        actions?.activate()
+        return super.becomeFirstResponder()
+    }
+    override func keyDown(with event: NSEvent) {
+        if window?.firstResponder === self && actions?.key(event) == true { return }
+        super.keyDown(with: event)
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, event.modifierFlags.contains(.command), actions?.key(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        return actions?.menu(index: row >= 0 ? row : nil)
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        super.draggingExited(sender)
+        actions?.clearDrag()
+    }
+}
+
+final class FileGrid: NSCollectionView, FileInputSurface {
+    weak var actions: FileSurface.Coordinator?
+    override func becomeFirstResponder() -> Bool {
+        actions?.activate()
+        return super.becomeFirstResponder()
+    }
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        if event.clickCount == 2, let index = indexPathForItem(at: convert(event.locationInWindow, from: nil)) {
+            if let row = actions?.row(for: index) { actions?.open(row) }
+        }
+    }
+    override func keyDown(with event: NSEvent) {
+        if actions?.key(event) == true { return }
+        super.keyDown(with: event)
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, event.modifierFlags.contains(.command), actions?.key(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        actions?.menu(index: indexPathForItem(at: convert(event.locationInWindow, from: nil)).flatMap { actions?.row(for: $0) })
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        super.draggingExited(sender)
+        actions?.clearDrag()
+    }
+}
+
+final class EntryHeader: NSTableHeaderView {
+    weak var actions: FileSurface.Coordinator?
+    override func mouseDown(with event: NSEvent) {
+        if column(at: convert(event.locationInWindow, from: nil)) == 0, actions?.checkboxes == true {
+            actions?.toggleVisible()
+        } else { super.mouseDown(with: event) }
+    }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        actions?.headerMenu(column(at: convert(event.locationInWindow, from: nil)))
+    }
+}
+
+final class EntryNameField: NSTextField {
+    func selectName(includingExtension: Bool) {
+        selectText(nil)
+        guard let editor = currentEditor() as? NSTextView else { return }
+        let text = editor.string as NSString
+        let ext = includingExtension ? "" : text.pathExtension
+        let count = text.length
+        editor.setSelectedRange(NSRange(location: 0, length: ext.isEmpty ? count : count - (ext as NSString).length - 1))
+    }
+}
+
+final class IconItem: NSCollectionViewItem {
+    var reference: String?
+    var request: QLThumbnailGenerator.Request?
+    let name = NSTextField(wrappingLabelWithString: "")
+    let location = NSTextField(labelWithString: "")
+    let icon = NSImageView()
+    let check = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+
+    override func loadView() {
+        view = NSView()
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 6
+        name.alignment = .center
+        name.font = .systemFont(ofSize: 12)
+        name.maximumNumberOfLines = 2
+        name.lineBreakMode = .byTruncatingTail
+        location.alignment = .center
+        location.font = .systemFont(ofSize: 10)
+        location.textColor = .secondaryLabelColor
+        location.lineBreakMode = .byTruncatingMiddle
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        for child in [icon, name, location, check] { view.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false }
+        NSLayoutConstraint.activate([
+            icon.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            icon.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            icon.widthAnchor.constraint(equalToConstant: 50), icon.heightAnchor.constraint(equalToConstant: 50),
+            name.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 5),
+            name.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 3),
+            name.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -3),
+            location.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 2),
+            location.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            location.trailingAnchor.constraint(equalTo: name.trailingAnchor),
+            check.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
+            check.topAnchor.constraint(equalTo: view.topAnchor, constant: 4)
+        ])
+    }
+
+    override var isSelected: Bool { didSet { paint() } }
+
+    func paint() {
+        guard isViewLoaded else { return }
+        view.layer?.backgroundColor = isSelected ? NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor : NSColor.clear.cgColor
+        check.state = isSelected ? .on : .off
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        if let request { QLThumbnailGenerator.shared.cancel(request) }
+        request = nil
+        reference = nil
+    }
+}
+
+final class FileGroupHeader: NSView {
+    let label = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+struct FileSurface: NSViewRepresentable {
+    let browser: Browser
+    let pane: Pane
+    let entries: [FileEntry]
+    let selection: Set<String>
+    let extensions: Bool
+    let checkboxes: Bool
+    let search: Bool
+    let sort: DirectorySort
+    let ascending: Bool
+    let visibleColumns: Set<DetailColumn>
+    let grouping: FileGrouping
+    let renameRequest: Int
+    let focusRequest: Int
+    let revealSelection: Int
+    let scrollRequest: Int
+    let marked: Set<String>
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.contentView.postsBoundsChangedNotifications = true
+        if pane.viewMode == .details { context.coordinator.makeTable(in: scroll) }
+        else { context.coordinator.makeGrid(in: scroll) }
+        context.coordinator.attach(scroll)
+        return scroll
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        context.coordinator.apply(self)
+    }
+
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSCollectionViewDataSource,
+        NSCollectionViewDelegate, NSTextFieldDelegate {
+        private var source: FileSurface
+        private var rows: [FileEntry] = []
+        private var rowByID: [String: Int] = [:]
+        private var groupHeaders: [Int: String] = [:]
+        private var sectionStarts = [0]
+        private var gridPaths: [IndexPath] = []
+        private var syncing = false
+        private var mode: PaneViewMode
+        private var editing: (entry: FileEntry, reference: FileReference)?
+        private var canceledEdit = false
+        private var offsetObserver: NSObjectProtocol?
+        private weak var scroll: NSScrollView?
+        private weak var table: FileTable?
+        private weak var grid: FileGrid?
+        private weak var checkedHeader: EntryHeader?
+        private var typeField: NSTextField?
+        private var typeTimeout: Task<Void, Never>?
+        private var requestedFocus = -1
+        private var requestedRename = -1
+        private var requestedReveal = -1
+        private var requestedOffset = -1
+        var checkboxes: Bool { source.checkboxes }
+
+        init(_ source: FileSurface) {
+            self.source = source
+            mode = source.pane.viewMode
+        }
+
+        func makeTable(in scroll: NSScrollView) {
+            let view = FileTable()
+            view.actions = self
+            view.allowsMultipleSelection = true
+            view.allowsEmptySelection = true
+            view.usesAlternatingRowBackgroundColors = true
+            view.rowHeight = 27
+            view.style = .fullWidth
+            view.intercellSpacing = NSSize(width: 8, height: 1)
+            view.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+            view.delegate = self
+            view.dataSource = self
+            view.target = self
+            view.doubleAction = #selector(doubleClicked)
+            let header = EntryHeader()
+            header.actions = self
+            view.headerView = header
+            checkedHeader = header
+            for detail in DetailColumn.allCases {
+                let column = NSTableColumn(identifier: .init(detail.rawValue))
+                column.title = detail.title
+                column.minWidth = detail.minimumWidth
+                column.width = source.pane.columnWidths[detail] ?? detail.width
+                if let sort = DirectorySort(rawValue: detail.title) {
+                    column.sortDescriptorPrototype = NSSortDescriptor(key: sort.rawValue, ascending: true)
+                }
+                if detail == .check {
+                    column.maxWidth = detail.width
+                    column.resizingMask = []
+                    column.headerToolTip = "选择所有可见项目"
+                }
+                view.addTableColumn(column)
+            }
+            view.registerForDraggedTypes([.fileURL])
+            view.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+            view.setDraggingSourceOperationMask(.copy, forLocal: false)
+            view.setAccessibilityLabel("文件详情列表")
+            scroll.hasHorizontalScroller = true
+            scroll.documentView = view
+            table = view
+        }
+
+        func makeGrid(in scroll: NSScrollView) {
+            let layout = NSCollectionViewFlowLayout()
+            layout.itemSize = Self.gridItemSize(search: source.search)
+            layout.minimumInteritemSpacing = 5
+            layout.minimumLineSpacing = 8
+            layout.sectionInset = NSEdgeInsets(top: 8, left: 9, bottom: 8, right: 9)
+            let view = FileGrid()
+            view.actions = self
+            view.collectionViewLayout = layout
+            view.isSelectable = true
+            view.allowsMultipleSelection = true
+            view.dataSource = self
+            view.delegate = self
+            view.register(IconItem.self, forItemWithIdentifier: .init("icon"))
+            view.register(FileGroupHeader.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
+                          withIdentifier: .init("group"))
+            view.registerForDraggedTypes([.fileURL])
+            view.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+            view.setDraggingSourceOperationMask(.copy, forLocal: false)
+            view.setAccessibilityLabel("文件图标视图")
+            scroll.documentView = view
+            grid = view
+        }
+
+        func attach(_ scroll: NSScrollView) {
+            self.scroll = scroll
+            offsetObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                object: scroll.contentView, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, !self.syncing, let scroll = self.scroll else { return }
+                        self.source.pane.offsets[self.mode] = scroll.contentView.bounds.origin
+                    }
+                }
+        }
+
+        func detach() {
+            if let offsetObserver { NotificationCenter.default.removeObserver(offsetObserver) }
+            typeTimeout?.cancel()
+        }
+
+        func apply(_ next: FileSurface) {
+            let initial = requestedFocus == -1
+            let changed = rows != next.entries || source.extensions != next.extensions || source.search != next.search
+                || source.grouping != next.grouping
+                || source.checkboxes != next.checkboxes || source.marked != next.marked
+            let old = source
+            source = next
+            syncing = true
+            defer { syncing = false }
+            let list = next.entries
+            if changed {
+                rows = list
+                rowByID = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($0.element.id, $0.offset) })
+                updateGroups()
+                if let layout = grid?.collectionViewLayout as? NSCollectionViewFlowLayout {
+                    layout.headerReferenceSize = NSSize(width: 10, height: groupHeaders.isEmpty ? 0 : 24)
+                }
+                if editing == nil { table?.reloadData(); grid?.reloadData() }
+            }
+            if old.search != next.search, let layout = grid?.collectionViewLayout as? NSCollectionViewFlowLayout {
+                layout.itemSize = Self.gridItemSize(search: next.search)
+                layout.invalidateLayout()
+            }
+            table?.tableColumn(withIdentifier: .init("check"))?.isHidden = !next.checkboxes
+            table?.tableColumn(withIdentifier: .init("location"))?.isHidden = !next.search
+            for column in DetailColumn.optionalColumns {
+                if let native = table?.tableColumn(withIdentifier: .init(column.rawValue)),
+                   native.isHidden == next.visibleColumns.contains(column) {
+                    native.isHidden = !next.visibleColumns.contains(column)
+                }
+            }
+            let indexes = IndexSet(next.selection.compactMap { rowByID[$0] })
+            if editing == nil {
+                if let table {
+                    if table.selectedRowIndexes != indexes { table.selectRowIndexes(indexes, byExtendingSelection: false) }
+                    if next.checkboxes, let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "check" }) {
+                        let range = table.rows(in: table.visibleRect)
+                        if range.location != NSNotFound {
+                            for index in range.location..<NSMaxRange(range) {
+                                (table.view(atColumn: column, row: index, makeIfNecessary: false) as? NSButton)?.state =
+                                    indexes.contains(index) ? .on : .off
+                            }
+                        }
+                    }
+                }
+                if let grid {
+                    let set = Set(indexes.compactMap { gridPaths.indices.contains($0) ? gridPaths[$0] : nil })
+                    if grid.selectionIndexPaths != set { grid.selectionIndexPaths = set }
+                    for item in grid.visibleItems() { (item as? IconItem)?.paint() }
+                }
+            }
+            let visibleCount = indexes.count
+            table?.tableColumn(withIdentifier: .init("check"))?.title = visibleCount == 0 ? "☐" : visibleCount == rows.count ? "☑" : "⊟"
+            table?.tableColumn(withIdentifier: .init("check"))?.headerToolTip = "选择可见项目 · \(visibleCount)/\(rows.count)"
+            checkedHeader?.needsDisplay = true
+            if old.sort != next.sort || old.ascending != next.ascending || initial {
+                table?.sortDescriptors = [NSSortDescriptor(key: next.sort.rawValue, ascending: next.ascending)]
+            }
+            if initial {
+                requestedRename = next.renameRequest
+                requestedReveal = next.revealSelection
+            }
+            if requestedOffset != next.scrollRequest {
+                requestedOffset = next.scrollRequest
+                let offset = next.pane.offsets[mode] ?? .zero
+                if let scroll {
+                    DispatchQueue.main.async { scroll.contentView.scroll(to: offset); scroll.reflectScrolledClipView(scroll.contentView) }
+                }
+            }
+            if requestedFocus != next.focusRequest {
+                requestedFocus = next.focusRequest
+                if next.browser.pane.id == next.pane.id, next.browser.focusTarget == .files { requestFocus() }
+            }
+            if requestedReveal != next.revealSelection {
+                requestedReveal = next.revealSelection
+                if let row = indexes.first { scrollTo(row) }
+            }
+            if requestedRename != next.renameRequest {
+                requestedRename = next.renameRequest
+                DispatchQueue.main.async { [weak self] in self?.beginRename() }
+            }
+        }
+
+        private var responder: NSView? { table ?? grid }
+
+        private func updateGroups() {
+            groupHeaders = [:]
+            sectionStarts = [0]
+            gridPaths = []
+            var lastTitle: String?
+            for (row, entry) in rows.enumerated() {
+                let title = source.grouping.title(for: entry)
+                if let title, title != lastTitle {
+                    groupHeaders[row] = title
+                    if row > 0 { sectionStarts.append(row) }
+                }
+                lastTitle = title
+                gridPaths.append(IndexPath(item: row - (sectionStarts.last ?? 0), section: sectionStarts.count - 1))
+            }
+        }
+
+        func row(for path: IndexPath) -> Int? {
+            guard path.count == 2, sectionStarts.indices.contains(path.section) else { return nil }
+            let row = sectionStarts[path.section] + path.item
+            guard rows.indices.contains(row), gridPaths[row] == path else { return nil }
+            return row
+        }
+
+        private func requestFocus() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let view = self.responder,
+                      self.source.browser.pane.id == self.source.pane.id,
+                      self.source.browser.focusTarget == .files else { return }
+                view.window?.makeFirstResponder(view)
+            }
+        }
+
+        func activate() { source.browser.activate(source.pane) }
+
+        private func scrollTo(_ row: Int) {
+            table?.scrollRowToVisible(row)
+            if gridPaths.indices.contains(row) {
+                grid?.scrollToItems(at: [gridPaths[row]], scrollPosition: .nearestVerticalEdge)
+            }
+        }
+
+        func open(_ row: Int) {
+            guard rows.indices.contains(row) else { return }
+            activate()
+            source.browser.open([rows[row]])
+        }
+
+        @objc private func doubleClicked() { if let table { open(table.clickedRow) } }
+
+        func menu(index: Int?) -> NSMenu {
+            activate()
+            if let index, rows.indices.contains(index) {
+                let entry = rows[index]
+                if !source.pane.selection.contains(entry.id) {
+                    source.pane.selection = [entry.id]
+                    table?.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+                    if gridPaths.indices.contains(index) { grid?.selectionIndexPaths = [gridPaths[index]] }
+                }
+                return source.browser.contextMenu(pane: source.pane, entries: source.pane.selected)
+            }
+            return source.browser.contextMenu(pane: source.pane, entries: [])
+        }
+
+        func headerMenu(_ column: Int) -> NSMenu {
+            let pane = source.pane
+            let menu = commandMenu(source.browser.sortCommands(pane) + source.browser.groupCommands(pane))
+            menu.addItem(.separator())
+            let columns = NSMenuItem(title: "选列", action: nil, keyEquivalent: "")
+            columns.submenu = commandMenu(DetailColumn.optionalColumns.map { detail in
+                FileCommand(title: detail.title, icon: pane.visibleColumns.contains(detail) ? "checkmark" : "square") {
+                    if !pane.visibleColumns.insert(detail).inserted { pane.visibleColumns.remove(detail) }
+                }
+            })
+            menu.addItem(columns)
+            menu.addItem(ActionMenuItem(.init(title: "恢复列宽", icon: "arrow.left.and.right") { [weak self] in
+                guard let self, let table else { return }
+                for column in table.tableColumns {
+                    guard let detail = DetailColumn(rawValue: column.identifier.rawValue) else { continue }
+                    column.width = detail.width
+                }
+                pane.columnWidths.removeAll()
+                table.tile()
+            }))
+            return menu
+        }
+
+        func key(_ event: NSEvent) -> Bool {
+            let handled = source.browser.handleKey(event, pane: source.pane) { [weak self] in
+                guard let self, let view = self.responder else { return }
+                let index = self.source.pane.selected.first.flatMap { self.rowByID[$0.id] }
+                let point = index.flatMap { self.table?.rect(ofRow: $0).origin } ?? CGPoint(x: 8, y: 8)
+                _ = self.menu(index: index).popUp(positioning: nil, at: point, in: view)
+            }
+            if handled { return true }
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option])
+            if event.keyCode == 48, modifiers.isEmpty {
+                if event.modifierFlags.contains(.shift) { source.browser.focus(.sidebar) }
+                else { source.browser.focus(.address) }
+                return true
+            }
+            if modifiers.isEmpty, let chars = event.characters, chars.unicodeScalars.contains(where: {
+                !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value)
+            }) {
+                beginType(event)
+                return true
+            }
+            return false
+        }
+
+        private func beginType(_ event: NSEvent) {
+            guard let scroll, let window = scroll.window else { return }
+            if typeField == nil {
+                let field = NSTextField(frame: NSRect(x: 9, y: 7, width: 200, height: 24))
+                field.placeholderString = "键入文件名定位"
+                field.setAccessibilityLabel("键入文件名定位")
+                field.font = .systemFont(ofSize: 12)
+                field.delegate = self
+                field.focusRingType = .default
+                scroll.addSubview(field)
+                typeField = field
+                window.makeFirstResponder(field)
+            }
+            typeField?.currentEditor()?.keyDown(with: event)
+            resetTypeTimeout()
+        }
+
+        private func resetTypeTimeout() {
+            typeTimeout?.cancel()
+            typeTimeout = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, let self else { return }
+                if (self.typeField?.currentEditor() as? NSTextView)?.hasMarkedText() == true { self.resetTypeTimeout() }
+                else { self.endType() }
+            }
+        }
+
+        private func endType(focus: Bool = true) {
+            typeTimeout?.cancel()
+            let field = typeField
+            typeField = nil
+            field?.removeFromSuperview()
+            if focus { requestFocus() }
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField, field === typeField else { return }
+            let query = field.stringValue
+            if !query.isEmpty {
+                let candidate = rows.firstIndex { $0.name.range(of: query, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil }
+                    ?? rows.firstIndex { DirectoryReader.matches($0.name, query: query) }
+                if let candidate {
+                    source.pane.selection = [rows[candidate].id]
+                    scrollTo(candidate)
+                }
+            }
+            resetTypeTimeout()
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if control === typeField, [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:))].contains(commandSelector) {
+                if textView.hasMarkedText() { return false }
+                endType()
+                return true
+            }
+            if control is EntryNameField, commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                canceledEdit = true
+                requestFocus()
+                return true
+            }
+            return false
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            if field === typeField { endType(focus: false); return }
+            guard let (entry, reference) = editing, field is EntryNameField else { return }
+            editing = nil
+            let newName = field.stringValue
+            field.isEditable = false
+            if canceledEdit {
+                field.stringValue = entry.displayName(showExtensions: source.extensions)
+                canceledEdit = false
+            } else { source.browser.rename(entry, reference: reference, to: newName, pane: source.pane) }
+            field.stringValue = entry.displayName(showExtensions: source.extensions)
+            field.removeFromSuperviewIfOverlay()
+            if editing == nil {
+                syncing = true
+                table?.reloadData()
+                syncing = false
+            }
+            if source.browser.pane.id == source.pane.id { requestFocus() }
+        }
+
+        private func beginRename() {
+            guard let reference = source.pane.renameItem,
+                  let row = rowByID[reference.location.id] else { return }
+            source.pane.renameItem = nil
+            let entry = rows[row]
+            scrollTo(row)
+            if let table, let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "name" }),
+               let cell = table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView,
+               let field = cell.textField as? EntryNameField {
+                editing = (entry, reference)
+                field.stringValue = entry.name
+                field.isEditable = true
+                field.selectName(includingExtension: entry.browsable)
+                return
+            }
+            guard let grid, gridPaths.indices.contains(row), let item = grid.item(at: gridPaths[row]) else { return }
+            let field = EntryNameField(frame: NSRect(x: 0, y: 11, width: item.view.bounds.width, height: 24))
+            field.identifier = .init("rename-overlay")
+            field.stringValue = entry.name
+            field.isEditable = true
+            field.delegate = self
+            item.view.addSubview(field)
+            editing = (entry, reference)
+            field.selectName(includingExtension: entry.browsable)
+        }
+
+        func toggleVisible() {
+            let all = Set(rows.map(\.id))
+            if all.isSubset(of: source.pane.selection) { source.pane.selection.subtract(all) }
+            else { source.pane.selection.formUnion(all) }
+        }
+
+        @objc func toggleRow(_ sender: NSButton) {
+            guard rows.indices.contains(sender.tag) else { return }
+            let id = rows[sender.tag].id
+            if sender.state == .on { source.pane.selection.insert(id) } else { source.pane.selection.remove(id) }
+            activate()
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+        func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+            groupHeaders[row] == nil ? 27 : 47
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !syncing, let table else { return }
+            let ids = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
+            if ids != source.pane.selection { source.pane.selection = ids }
+        }
+
+        func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+            guard !syncing, let descriptor = tableView.sortDescriptors.first, let key = descriptor.key,
+                  let sort = DirectorySort(rawValue: key) else { return }
+            source.pane.setSort(sort, ascending: descriptor.ascending)
+        }
+
+        func tableViewColumnDidResize(_ notification: Notification) {
+            guard !syncing, let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
+                  let detail = DetailColumn(rawValue: column.identifier.rawValue) else { return }
+            source.pane.columnWidths[detail] = column.width
+        }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            guard let tableColumn, rows.indices.contains(row) else { return nil }
+            let entry = rows[row]
+            let id = tableColumn.identifier
+            if id.rawValue == "check" {
+                let button = (tableView.makeView(withIdentifier: id, owner: nil) as? NSButton)
+                    ?? NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleRow))
+                button.identifier = id
+                button.tag = row
+                button.state = source.selection.contains(entry.id) ? .on : .off
+                button.setAccessibilityLabel("选择 \(entry.name)")
+                return button
+            }
+            let cell: NSTableCellView
+            if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView { cell = reused }
+            else {
+                cell = NSTableCellView()
+                cell.identifier = id
+                let label = id.rawValue == "name" ? EntryNameField(labelWithString: "") : NSTextField(labelWithString: "")
+                label.font = .systemFont(ofSize: 12)
+                label.lineBreakMode = .byTruncatingMiddle
+                label.translatesAutoresizingMaskIntoConstraints = false
+                label.delegate = self
+                cell.addSubview(label)
+                cell.textField = label
+                var left = cell.leadingAnchor
+                if id.rawValue == "name" {
+                    let icon = NSImageView()
+                    icon.translatesAutoresizingMaskIntoConstraints = false
+                    icon.imageScaling = .scaleProportionallyUpOrDown
+                    cell.addSubview(icon)
+                    cell.imageView = icon
+                    NSLayoutConstraint.activate([
+                        icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5),
+                        icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                        icon.widthAnchor.constraint(equalToConstant: 17),
+                        icon.heightAnchor.constraint(equalToConstant: 17)
+                    ])
+                    left = icon.trailingAnchor
+                    let group = NSTextField(labelWithString: "")
+                    group.identifier = .init("file-group")
+                    group.font = .systemFont(ofSize: 10, weight: .semibold)
+                    group.textColor = .secondaryLabelColor
+                    group.translatesAutoresizingMaskIntoConstraints = false
+                    cell.addSubview(group)
+                    NSLayoutConstraint.activate([
+                        group.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5),
+                        group.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+                        group.topAnchor.constraint(equalTo: cell.topAnchor, constant: 2)
+                    ])
+                }
+                NSLayoutConstraint.activate([
+                    label.leadingAnchor.constraint(equalTo: left, constant: 6),
+                    label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+                    label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+                ])
+            }
+            switch id.rawValue {
+            case "name":
+                let group = cell.subviews.first { $0.identifier?.rawValue == "file-group" } as? NSTextField
+                group?.stringValue = groupHeaders[row] ?? ""
+                group?.isHidden = groupHeaders[row] == nil
+                cell.textField?.stringValue = entry.displayName(showExtensions: source.extensions)
+                cell.imageView?.image = IconCache.icon(for: entry)
+                cell.textField?.toolTip = entry.url.path
+                cell.alphaValue = source.marked.contains(entry.id) ? 0.45 : 1
+            case "type": cell.textField?.stringValue = entry.type
+            case "size": cell.textField?.stringValue = entry.sizeLabel
+            case "modified": cell.textField?.stringValue = entry.modified.map { Self.dateFormatter.string(from: $0) } ?? "—"
+            case "location":
+                cell.textField?.stringValue = entry.url.deletingLastPathComponent().path
+                cell.textField?.toolTip = cell.textField?.stringValue
+            default: break
+            }
+            return cell
+        }
+
+        private static let dateFormatter: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.dateStyle = .short
+            formatter.timeStyle = .short
+            return formatter
+        }()
+
+        func numberOfSections(in collectionView: NSCollectionView) -> Int { sectionStarts.count }
+
+        func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
+            guard sectionStarts.indices.contains(section) else { return 0 }
+            let end = sectionStarts.indices.contains(section + 1) ? sectionStarts[section + 1] : rows.count
+            return end - sectionStarts[section]
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: String,
+                            at indexPath: IndexPath) -> NSView {
+            let header = collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: .init("group"), for: indexPath)
+            if let header = header as? FileGroupHeader, sectionStarts.indices.contains(indexPath.section) {
+                header.label.stringValue = groupHeaders[sectionStarts[indexPath.section]] ?? ""
+            }
+            return header
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+            let item = collectionView.makeItem(withIdentifier: .init("icon"), for: indexPath) as! IconItem
+            guard let row = row(for: indexPath) else { return item }
+            let entry = rows[row]
+            item.reference = entry.id
+            item.name.stringValue = entry.displayName(showExtensions: source.extensions)
+            let parent = entry.url.deletingLastPathComponent().path
+            item.location.isHidden = !source.search
+            item.location.stringValue = source.search ? parent : ""
+            item.view.toolTip = entry.url.path
+            item.view.setAccessibilityLabel("\(entry.name)，\(entry.type)" + (source.search ? "，\(parent)" : ""))
+            item.view.alphaValue = source.marked.contains(entry.id) ? 0.45 : 1
+            item.icon.image = IconCache.icon(for: entry)
+            item.check.target = self
+            item.check.action = #selector(toggleRow)
+            item.check.isHidden = !source.checkboxes
+            item.check.tag = row
+            item.check.setAccessibilityLabel("选择 \(entry.name)")
+            item.paint()
+            if !entry.isDirectory && !entry.isLink {
+                let request = QLThumbnailGenerator.Request(fileAt: entry.url, size: NSSize(width: 50, height: 50),
+                                                           scale: grid?.window?.backingScaleFactor ?? 1, representationTypes: [.thumbnail])
+                item.request = request
+                QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak item] image, _ in
+                    DispatchQueue.main.async {
+                        if item?.request === request, let image { item?.icon.image = image.nsImage }
+                    }
+                }
+            }
+            return item
+        }
+
+        private static func gridItemSize(search: Bool) -> NSSize {
+            search ? NSSize(width: 168, height: 114) : NSSize(width: 108, height: 94)
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) { readGridSelection() }
+        func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { readGridSelection() }
+
+        private func readGridSelection() {
+            guard !syncing, let grid else { return }
+            source.pane.selection = Set(grid.selectionIndexPaths.compactMap { row(for: $0).map { rows[$0].id } })
+        }
+
+        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+            rows.indices.contains(row) ? rows[row].url as NSURL : nil
+        }
+
+        func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                       proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+            let target = destination(row)
+            if target?.path != source.pane.directory?.path { tableView.setDropRow(row, dropOperation: .on) }
+            else { tableView.setDropRow(-1, dropOperation: .on) }
+            return validateDrop(info, target: target)
+        }
+
+        func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                       dropOperation: NSTableView.DropOperation) -> Bool { acceptDrop(info, target: destination(row)) }
+
+        func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> (any NSPasteboardWriting)? {
+            row(for: indexPath).map { rows[$0].url as NSURL }
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, validateDrop info: NSDraggingInfo,
+                            proposedIndexPath index: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
+                            dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
+            let target = destination(row(for: index.pointee as IndexPath) ?? -1)
+            if target?.path != source.pane.directory?.path { dropOperation.pointee = .on }
+            return validateDrop(info, target: target)
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, acceptDrop info: NSDraggingInfo,
+                            indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
+            acceptDrop(info, target: destination(row(for: indexPath) ?? -1))
+        }
+
+        private func destination(_ row: Int) -> URL? {
+            if rows.indices.contains(row), rows[row].browsable { return rows[row].url }
+            return source.pane.directory
+        }
+
+        private func dragSources(_ info: NSDraggingInfo) -> [URL] {
+            info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        }
+
+        private func dragKind(_ urls: [URL], target: URL, info: NSDraggingInfo) -> TransferKind {
+            if NSEvent.modifierFlags.contains(.option) || !info.draggingSourceOperationMask.contains(.move) { return .copy }
+            if NSEvent.modifierFlags.contains(.command) { return .move }
+            return FileOperations.defaultKind(sources: urls, target: target)
+        }
+
+        private func validateDrop(_ info: NSDraggingInfo, target: URL?) -> NSDragOperation {
+            guard let target, source.browser.canWrite(target) else { clearDrag(); return [] }
+            let urls = dragSources(info)
+            let kind = dragKind(urls, target: target, info: info)
+            guard !urls.isEmpty, urls.allSatisfy({ (try? FileOperations.destinationAllowed(source: $0, directory: target)) != nil }),
+                  kind != .move || urls.contains(where: { $0.deletingLastPathComponent().path != target.path }) else {
+                clearDrag()
+                return []
+            }
+            let label = "\(kind.title)到 \(target.lastPathComponent.isEmpty ? target.path : target.lastPathComponent)"
+            if source.browser.dragMessage != label { source.browser.dragMessage = label }
+            return kind == .move ? .move : .copy
+        }
+
+        private func acceptDrop(_ info: NSDraggingInfo, target: URL?) -> Bool {
+            defer { clearDrag() }
+            guard let target, !validateDrop(info, target: target).isEmpty else { return false }
+            let urls = dragSources(info)
+            source.browser.transfer(urls, to: target, kind: dragKind(urls, target: target, info: info))
+            return true
+        }
+
+        func clearDrag() { source.browser.dragMessage = nil }
+    }
+}
+
+@MainActor
+enum IconCache {
+    private static let cache = NSCache<NSString, NSImage>()
+    static func icon(for entry: FileEntry) -> NSImage {
+        let key = (entry.isPackage || entry.isAlias || entry.isLink ? entry.id : entry.browsable ? "folder" : entry.url.pathExtension) as NSString
+        if let image = cache.object(forKey: key) { return image }
+        let image: NSImage
+        if entry.isPackage || entry.isAlias || entry.isLink { image = NSWorkspace.shared.icon(forFile: entry.url.path) }
+        else if entry.browsable { image = NSWorkspace.shared.icon(for: .folder) }
+        else { image = NSWorkspace.shared.icon(for: .init(filenameExtension: entry.url.pathExtension) ?? .data) }
+        cache.setObject(image, forKey: key)
+        return image
+    }
+}
+
+private extension NSTextField {
+    func removeFromSuperviewIfOverlay() {
+        if identifier?.rawValue == "rename-overlay" { removeFromSuperview() }
+    }
+}

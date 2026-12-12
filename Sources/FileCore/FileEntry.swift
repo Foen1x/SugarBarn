@@ -1,0 +1,260 @@
+import Darwin
+import Foundation
+import UniformTypeIdentifiers
+
+public struct FileEntry: Identifiable, Hashable, Sendable {
+    public static let keys: Set<URLResourceKey> = [
+        .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey,
+        .fileSizeKey, .contentModificationDateKey, .contentTypeKey
+    ]
+
+    public let url: URL
+    public let isDirectory: Bool
+    public let isPackage: Bool
+    public let isLink: Bool
+    public let isAlias: Bool
+    public let size: Int
+    public let modified: Date?
+    public let type: String
+    public var id: String { url.path }
+    public var name: String { url.lastPathComponent }
+    public var browsable: Bool { isDirectory && !isPackage }
+
+    public init(_ url: URL) throws {
+        let values = try url.resourceValues(forKeys: Self.keys)
+        self.url = URL(fileURLWithPath: url.path, isDirectory: values.isDirectory == true)
+        isDirectory = values.isDirectory == true
+        isPackage = values.isPackage == true
+        isLink = values.isSymbolicLink == true
+        isAlias = values.isAliasFile == true
+        size = values.fileSize ?? 0
+        modified = values.contentModificationDate
+        type = isLink ? "符号链接" : isAlias ? "替身" : values.contentType?.localizedDescription ?? (isDirectory ? "文件夹" : "文件")
+    }
+
+    public func displayName(showExtensions: Bool) -> String {
+        showExtensions || browsable || url.pathExtension.isEmpty
+            ? name : url.deletingPathExtension().lastPathComponent
+    }
+
+    public var sizeLabel: String {
+        browsable ? "—" : ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+    }
+}
+
+public enum DirectorySort: String, CaseIterable, Codable, Sendable {
+    case name = "名称", type = "类型", size = "大小", modified = "修改时间", location = "所在目录"
+
+    public func order(_ entries: [FileEntry], ascending: Bool) -> [FileEntry] {
+        entries.sorted { left, right in
+            let result: ComparisonResult
+            switch self {
+            case .name: result = left.name.localizedStandardCompare(right.name)
+            case .type: result = left.type.localizedStandardCompare(right.type)
+            case .size:
+                result = left.size == right.size ? .orderedSame : left.size < right.size ? .orderedAscending : .orderedDescending
+            case .modified:
+                result = (left.modified ?? .distantPast).compare(right.modified ?? .distantPast)
+            case .location:
+                result = left.url.deletingLastPathComponent().path.localizedStandardCompare(right.url.deletingLastPathComponent().path)
+            }
+            let byName = result == .orderedSame ? left.name.localizedStandardCompare(right.name) : result
+            if byName == .orderedSame { return left.id < right.id }
+            return ascending ? byName == .orderedAscending : byName == .orderedDescending
+        }
+    }
+}
+
+public final class CancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requested = false
+    public init() {}
+    public var isCancelled: Bool { lock.withLock { requested } }
+    public func cancel() { lock.withLock { requested = true } }
+
+    public func check() throws {
+        if isCancelled { throw CancellationError() }
+    }
+}
+
+public enum DirectoryReader {
+    public static func entries(in directory: URL, showHidden: Bool) throws -> [FileEntry] {
+        let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(FileEntry.keys), options: options)
+        return urls.compactMap { try? FileEntry($0) }
+    }
+
+    public static func matches(_ name: String, query: String) -> Bool {
+        name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+    }
+
+    public static func search(
+        in directory: URL, query: String, showHidden: Bool, cancel: CancellationFlag,
+        onBatch: ([FileEntry], Int) -> Void
+    ) throws -> Int {
+        var skipped = 0
+        var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
+        if !showHidden { options.insert(.skipsHiddenFiles) }
+        _ = try FileIdentity(directory)
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: Array(FileEntry.keys), options: options,
+            errorHandler: { _, _ in skipped += 1; return !cancel.isCancelled }
+        ) else { throw FileProblem("无法读取 \(directory.path)") }
+        var batch: [FileEntry] = []
+        for case let url as URL in enumerator {
+            try cancel.check()
+            // The enumerator does not descend into symbolic links.
+            guard matches(url.lastPathComponent, query: query), let entry = try? FileEntry(url) else { continue }
+            batch.append(entry)
+            if batch.count == 128 {
+                onBatch(batch, skipped)
+                batch.removeAll(keepingCapacity: true)
+            }
+        }
+        try cancel.check()
+        if !batch.isEmpty { onBatch(batch, skipped) }
+        return skipped
+    }
+}
+
+public struct FileProblem: LocalizedError, Sendable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
+public struct FileIdentity: Equatable, Sendable {
+    public let device: Int32
+    public let inode: UInt64
+    public let mode: UInt16
+    public let size: Int64
+    public let modifiedSeconds: Int
+    public let modifiedNanos: Int
+    public let birthSeconds: Int
+    public let birthNanos: Int
+    public var directory: Bool { mode & UInt16(S_IFMT) == UInt16(S_IFDIR) }
+    public var symbolicLink: Bool { mode & UInt16(S_IFMT) == UInt16(S_IFLNK) }
+
+    public init(_ url: URL, follow: Bool = false) throws {
+        var info = stat()
+        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return follow ? fstatat(AT_FDCWD, path, &info, 0) : lstat(path, &info)
+        }
+        guard result == 0 else { throw posixError(errno, url) }
+        device = info.st_dev
+        inode = info.st_ino
+        mode = info.st_mode
+        size = info.st_size
+        modifiedSeconds = info.st_mtimespec.tv_sec
+        modifiedNanos = info.st_mtimespec.tv_nsec
+        birthSeconds = info.st_birthtimespec.tv_sec
+        birthNanos = info.st_birthtimespec.tv_nsec
+    }
+
+    public func sameObject(as other: Self) -> Bool {
+        device == other.device && sameVolumeObject(as: other)
+    }
+
+    fileprivate func sameVolumeObject(as other: Self) -> Bool {
+        inode == other.inode && birthSeconds == other.birthSeconds && birthNanos == other.birthNanos
+    }
+
+    public static func existing(_ url: URL) throws -> Self? {
+        do { return try Self(url) }
+        catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) { return nil }
+    }
+}
+
+func posixError(_ code: Int32, _ url: URL) -> NSError {
+    NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
+        NSFilePathErrorKey: url.path,
+        NSLocalizedDescriptionKey: "\(url.path) · \(String(cString: strerror(code)))"
+    ])
+}
+
+public struct VolumeReference: Equatable, Codable, Sendable {
+    public let root: URL
+    public let name: String
+    public let uuid: String?
+
+    public init(_ location: URL) throws {
+        let resolved = URL(fileURLWithPath: location.resolvingSymlinksInPath().path)
+        let info = try resolved.resourceValues(forKeys: [.volumeURLKey, .volumeNameKey, .volumeUUIDStringKey])
+        root = info.volume ?? URL(fileURLWithPath: "/")
+        name = info.volumeName ?? root.lastPathComponent
+        uuid = info.volumeUUIDString
+    }
+
+    public var currentRoot: URL? {
+        let volumes = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: [.volumeUUIDStringKey, .volumeNameKey], options: []
+        ) ?? []
+        return volumes.first { url in
+            if let uuid { return (try? url.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString == uuid }
+            return url.path == root.path
+                && (try? url.resourceValues(forKeys: [.volumeNameKey]))?.volumeName == name
+        }
+    }
+
+    public func resolve(_ url: URL) -> URL? {
+        guard let mounted = currentRoot else { return nil }
+        if mounted.path == root.path { return url }
+        let prefix = root.pathComponents
+        guard url.pathComponents.starts(with: prefix) else { return url }
+        return url.pathComponents.dropFirst(prefix.count).reduce(mounted) { $0.appendingPathComponent($1) }
+    }
+}
+
+public struct LocationReference: Identifiable, Equatable, Codable, Sendable {
+    public var id: String { url.path }
+    public let url: URL
+    public let volume: VolumeReference?
+    public var name: String { url.path == "/" ? (volume?.name ?? "/") : url.lastPathComponent }
+
+    public init(_ url: URL) {
+        self.url = url
+        let isLink = (try? FileIdentity(url))?.symbolicLink == true
+        volume = try? VolumeReference(isLink ? url.deletingLastPathComponent() : url)
+    }
+
+    public var availableURL: URL? {
+        if let volume { return volume.resolve(url) }
+        return url
+    }
+}
+
+/// A file chosen for an action. A reused pathname must not silently select a new object.
+public struct FileReference: Sendable {
+    public let location: LocationReference
+    private let identity: FileIdentity?
+    private let follow: Bool
+
+    public init(_ url: URL, follow: Bool = false) {
+        location = LocationReference(url)
+        identity = try? FileIdentity(url, follow: follow)
+        self.follow = follow
+    }
+
+    public func resolve() throws -> URL {
+        guard let url = location.availableURL else {
+            throw FileProblem("卷「\(location.volume?.name ?? location.name)」已断开 · \(location.url.path)")
+        }
+        try verify(url)
+        return url
+    }
+
+    public func verify(_ url: URL) throws {
+        let current = try FileIdentity(url, follow: follow)
+        guard let identity else { throw FileProblem("原项目不可用 · \(location.url.path)") }
+        let volumeURL = !follow && current.symbolicLink ? url.deletingLastPathComponent() : url
+        let currentVolume = try VolumeReference(volumeURL)
+        if let originalVolume = location.volume {
+            let matches = originalVolume.uuid.map { $0 == currentVolume.uuid } ?? (originalVolume == currentVolume)
+            guard matches else { throw FileProblem("卷已更换 · \(location.url.path)") }
+        }
+        let sameObject = location.volume?.uuid == nil
+            ? identity.sameObject(as: current) : identity.sameVolumeObject(as: current)
+        guard sameObject else { throw FileProblem("原项目已被替换 · \(location.url.path)") }
+    }
+}

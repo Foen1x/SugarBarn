@@ -1,62 +1,91 @@
-# Xcode
-#
-# gitignore contributors: remember to update Global/Xcode.gitignore, Objective-C.gitignore & Swift.gitignore
-
-## User settings
+# SwiftPM and Xcode
+.build/
+/build/
+DerivedData/
+/.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
 xcuserdata/
-
-## Obj-C/Swift specific
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
 *.hmap
-
-## App packaging
-*.ipa
-*.dSYM.zip
-*.dSYM
-
-## Playgrounds
 timeline.xctimeline
 playground.xcworkspace
 
-# Swift Package Manager
-#
-# Add this line if you want to avoid checking in source code from Swift Package Manager dependencies.
-# Packages/
-# Package.pins
-# Package.resolved
-# *.xcodeproj
-#
-# Xcode automatically generates this directory with a .xcworkspacedata file and xcuserdata
-# hence it is not needed unless you have added a package configuration file to your project
-# .swiftpm
+# App bundles, installers and debug symbols
+/dist/
+*.app/
+*.dmg
+*.pkg
+*.ipa
+*.xcarchive/
+*.dSYM
+*.dSYM.zip
 
-.build/
+# Test runs, coverage and diagnostics
+/artifacts/
+/test-results/
+/coverage/
+/tmp/
+*.xcresult/
+*.profraw
+*.profdata
+*.trace/
+*.crash
+*.ips
+*.log
+!Tests/**/Fixtures/**/*.log
+/*.sparseimage
+/*.sparsebundle/
 
-# CocoaPods
-#
-# We recommend against adding the Pods directory to your .gitignore. However
-# you should judge for yourself, the pros and cons are mentioned at:
-# https://guides.cocoapods.org/using/using-cocoapods.html#should-i-check-the-pods-directory-into-source-control
-#
-# Pods/
-#
-# Add this line if you want to avoid checking in source code from the Xcode workspace
-# *.xcworkspace
+# Local environment and signing files
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
 
-# Carthage
-#
-# Add this line if you want to avoid checking in source code from Carthage dependencies.
-# Carthage/Checkouts
+# Local planning and editor state
+/.planning/
+/.codex/*.local.toml
+/.codex/worktrees/
+/.claude/settings.local.json
+/.claude/worktrees/
+/.idea/
+/.vscode/*
+!/.vscode/extensions.json
+!/.vscode/launch.json
+!/.vscode/settings.json
+!/.vscode/tasks.json
+/.history/
+*.swp
+*.swo
+*~
+*.orig
+*.rej
 
+# Filesystem metadata
+.DS_Store
+._*
+.AppleDouble/
+.Spotlight-V100/
+.Trashes/
+.fseventsd/
+.TemporaryItems/
+Thumbs.db
+Desktop.ini
+
+# Optional build and release tools
 Carthage/Build/
-
-# fastlane
-#
-# It is recommended to not store the screenshots in the git repo.
-# Instead, use fastlane to re-generate the screenshots whenever they are needed.
-# For more information about the recommended setup visit:
-# https://docs.fastlane.tools/best-practices/source-control/#source-control
-
 fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+.codex
+
+
