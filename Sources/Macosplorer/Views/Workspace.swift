@@ -2,10 +2,29 @@ import AppKit
 import FileCore
 import SwiftUI
 
+@MainActor
+private final class WorkspaceBrowser: ObservableObject {
+    let browser = Browser()
+}
+
 struct Workspace: View {
     let movedTab: UUID?
-    @State private var browser = Browser()
+    @StateObject private var model = WorkspaceBrowser()
     @Environment(\.openWindow) private var openWindow
+    private var browser: Browser { model.browser }
+    private var sideModules: [WorkspaceModule] { browser.visibleWorkspaceModules(in: .right) }
+    private var bottomModules: [WorkspaceModule] { browser.visibleWorkspaceModules(in: .bottom) }
+
+    private var contentMinimumWidth: CGFloat {
+        let fileArea = browser.tab.split ? 363.0 : 225.0
+        let side = sideModules.isEmpty ? 0.0 : 227.0
+        let bottom = Double(bottomModules.count) * 180 + 4
+        return max(455, fileArea + side, bottom)
+    }
+
+    private var windowMinimumHeight: CGFloat {
+        browser.bottom != nil && !bottomModules.isEmpty ? 515 : 420
+    }
 
     var body: some View {
         HSplitView {
@@ -18,32 +37,61 @@ struct Workspace: View {
                 CommandBar(browser: browser)
                 Divider()
                 VSplitView {
-                    fileArea
+                    if sideModules.isEmpty {
+                        fileArea
+                    } else {
+                        HSplitView {
+                            fileArea
+                            VSplitView {
+                                ForEach(sideModules) { module in
+                                    WorkspaceModulePane(browser: browser, module: module)
+                                }
+                            }
+                            .frame(minWidth: 225, idealWidth: 280, maxWidth: 625)
+                        }
+                    }
                     if browser.bottom == .stack { StackPanel(browser: browser).frame(minHeight: 130, idealHeight: 190) }
                     if browser.bottom == .terminal, let terminal = browser.terminal {
                         TerminalPanel(browser: browser, terminal: terminal).frame(minHeight: 145, idealHeight: 205)
+                    }
+                    if !bottomModules.isEmpty {
+                        HSplitView {
+                            ForEach(bottomModules) { module in
+                                WorkspaceModulePane(browser: browser, module: module).frame(minWidth: 180)
+                            }
+                        }.frame(minHeight: 130, idealHeight: 180)
                     }
                 }
                 Divider()
                 statusBar
             }
-            .frame(minWidth: 455, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: contentMinimumWidth, maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
         }
-        .frame(minWidth: 630, minHeight: 420)
+        .frame(minWidth: contentMinimumWidth + 175, minHeight: windowMinimumHeight)
         .background(Color(nsColor: .windowBackgroundColor))
         .focusedSceneValue(\.browser, browser)
+        .task {
+            RemoteMounts.shared.refresh(browser.library.remoteMappings)
+            RemoteSessions.shared.start()
+            RemoteSessions.shared.restoreWorkspace(browser.workspaceID)
+        }
         .task(id: movedTab) { browser.acceptMovedTab(movedTab) }
-        .onChange(of: browser.library.volumeRevision) { _, _ in browser.refreshVolumes() }
+        .onChange(of: browser.library.remoteMappings) { previous, current in
+            browser.refreshRemoteRoots(from: previous, to: current)
+        }
+        .onChange(of: browser.library.resourceLibraries) { _, _ in browser.refreshResourceLibraries() }
+        .onChange(of: browser.library.volumeRevision) { _, _ in
+            browser.refreshVolumes()
+            RemoteMounts.shared.refresh(browser.library.remoteMappings)
+        }
         .onChange(of: browser.settings.hidden) { _, _ in browser.updateHidden() }
         .onChange(of: browser.operations.revision) { _, _ in browser.refreshAll() }
         .background(WindowLifecycle(browser: browser))
-        .sheet(isPresented: Binding(get: { browser.showingTasks }, set: { browser.showingTasks = $0 })) {
-            TaskPanel(browser: browser)
+        .inspector(isPresented: Binding(get: { browser.showingInspector }, set: { browser.showingInspector = $0 })) {
+            MetadataInspector(browser: browser)
         }
-        .sheet(item: Binding(get: { browser.info }, set: { browser.info = $0 })) { entry in
-            InformationPanel(browser: browser, entry: entry)
-        }
+        .modifier(WorkspaceSheets(browser: browser))
     }
 
     private var tabBar: some View {
@@ -52,28 +100,16 @@ struct Workspace: View {
                 HStack(spacing: 4) {
                     ForEach(browser.tabs) { tab in
                         HStack(spacing: 4) {
-                            Button { browser.activateTab(tab) } label: {
-                                Label(tab.label, systemImage: tab.split ? "rectangle.split.2x1" : tab.left.isHome ? "house" : "folder")
-                                    .font(.system(size: 12, weight: tab.id == browser.activeID ? .semibold : .regular))
-                                    .lineLimit(1).frame(minWidth: 57, maxWidth: 150, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-                            .help(tab.left.location?.url.path ?? "主页")
-                            .accessibilityAddTraits(tab.id == browser.activeID ? .isSelected : [])
+                            TabDropTarget(browser: browser, tab: tab)
+                                .frame(width: min(150, max(58, CGFloat(tab.label.count) * 9 + 24)), height: 20)
                             Button("关闭 \(tab.label)", systemImage: "xmark") { browser.closeTab(tab) }
                                 .labelStyle(.iconOnly).font(.system(size: 9)).buttonStyle(.plain)
                         }
                         .padding(.vertical, 6).padding(.horizontal, 8)
                         .background(tab.id == browser.activeID ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor).opacity(0.6),
                                     in: RoundedRectangle(cornerRadius: 5))
-                        .contextMenu {
-                            Button("复制标签") { browser.duplicateTab(tab) }
-                            Button("移动到新窗口") { browser.moveTab(tab, open: openWindow) }
-                            Button("关闭其他标签") {
-                                for other in browser.tabs where other.id != tab.id { browser.closeTab(other) }
-                            }.disabled(browser.tabs.count == 1)
-                            Button("关闭标签") { browser.closeTab(tab) }
-                        }
+                        .contextMenu { ConfiguredMenuActions(browser: browser, object: .tab, defaults: browser.tabCommands(tab, open: openWindow)) }
+                        .modifier(KeyboardContextMenu { browser.configuredMenu(.tab, defaults: browser.tabCommands(tab, open: openWindow)) })
                     }
                 }
             }
@@ -101,8 +137,10 @@ struct Workspace: View {
     private var statusBar: some View {
         HStack(spacing: 9) {
             let pane = browser.pane
-            Text("\(pane.rows.count) 项 · 已选 \(pane.selection.count) 项").monospacedDigit()
-                .accessibilityLabel("\(browser.tab.split ? browser.tab.onRight ? "右窗格" : "左窗格" : "文件列表")，\(pane.rows.count) 项，已选 \(pane.selection.count) 项")
+            let count = pane.remoteLocation == nil ? pane.rows.count : pane.remoteRows.count
+            let selectedCount = pane.remoteLocation == nil ? pane.selection.count : pane.remoteSelection.count
+            Text("\(count) 项 · 已选 \(selectedCount) 项").monospacedDigit()
+                .accessibilityLabel("\(browser.tab.split ? browser.tab.onRight ? "右窗格" : "左窗格" : "文件列表")，\(count) 项，已选 \(selectedCount) 项")
             if let drag = browser.dragMessage {
                 Label(drag, systemImage: "arrow.down.to.line").foregroundStyle(Color.accentColor)
             } else if let notice = browser.operations.notice {
@@ -123,15 +161,62 @@ struct Workspace: View {
             Button("暂存区 \(browser.operations.stack.count)", systemImage: "tray.full") { browser.toggleStack() }
                 .help("暂存区 · \(browser.operations.stack.count) 项")
             Button("终端", systemImage: "terminal") { browser.showTerminal() }
-                .disabled(pane.directory == nil && browser.terminal == nil)
+                .disabled(pane.directory == nil && pane.remoteLocation == nil && browser.terminal == nil)
                 .help("显示或收起终端 \(browser.settings.terminalShortcut.rawValue)")
             let taskCount = browser.operations.jobs.filter { $0.running || $0.scheduled || $0.failed > 0 }.count
+                + RemoteTransfers.shared.items.count { $0.needsWork }
             Button(taskCount > 0 ? "任务 \(taskCount)" : "任务中心", systemImage: "list.bullet.rectangle") {
                 browser.showingTasks = true
             }
         }
         .font(.caption).buttonStyle(.borderless).padding(.horizontal, 9).frame(height: 30)
         .background(.bar)
+    }
+}
+
+private struct WorkspaceSheets: ViewModifier {
+    @Bindable var browser: Browser
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        let common = content
+            .sheet(isPresented: $browser.showingTasks) { TaskPanel(browser: browser) }
+            .sheet(item: $browser.info) { InformationPanel(browser: browser, entry: $0) }
+        let searchAndRename = common
+            .sheet(item: $browser.batchRename) { BatchRenameSheet(browser: browser, request: $0) }
+            .sheet(item: $browser.advancedSearchRequest) { AdvancedSearchSheet(browser: browser, request: $0) }
+        let fileTools = searchAndRename
+            .sheet(item: $browser.permissionRequest) { PermissionsSheet(browser: browser, request: $0) }
+            .sheet(item: $browser.comparisonRequest) { DirectoryComparisonSheet(browser: browser, request: $0) }
+        let extra = fileTools
+            .sheet(isPresented: $browser.showingWorkspaces) { WorkspacesSheet(browser: browser) }
+            .sheet(item: $browser.archiveRequest) { ArchiveSheet(browser: browser, request: $0) }
+            .sheet(item: $browser.syncRequest) { DirectorySyncSheet(browser: browser, request: $0) }
+        let selection = extra.sheet(isPresented: $browser.showingConditionalSelection) {
+            ConditionalSelectionSheet(browser: browser, pane: browser.pane)
+        }
+        let withSurvey = selection
+            .sheet(item: $browser.diskSurveyRequest) { DiskSurveySheet(browser: browser, request: $0) }
+            .sheet(item: $browser.developerToolRequest) { DeveloperToolSheet(browser: browser, request: $0) }
+            .sheet(isPresented: $browser.editingWorkspaceModules) { WorkspaceModuleEditor(browser: browser) }
+            .sheet(item: $browser.remotePairingRequest) { RemotePairingSheet(browser: browser, request: $0) }
+            .sheet(item: $browser.legacySCPRequest) { LegacySCPSheet(mapping: $0) }
+        let withActions = withSurvey
+            .sheet(isPresented: $browser.showingRemoteActions) { RemoteActionsSheet() }
+            .sheet(item: $browser.remoteActionPreview, onDismiss: {
+                if browser.remoteActionQueued {
+                    browser.remoteActionQueued = false
+                    browser.showingTasks = true
+                }
+            }) { RunRemoteActionSheet(browser: browser, action: $0) }
+        let withMenuEditor = withActions.sheet(item: $browser.menuEditor) { MenuEditor(workspaceID: browser.workspaceID, request: $0) }
+        let withToolbarEditor = withMenuEditor.sheet(isPresented: $browser.showingToolbarEditor) { ToolbarEditor(browser: browser) }
+        return withToolbarEditor.sheet(item: $browser.resourceLibraryDraft) {
+            ResourceLibrarySheet(browser: browser, edit: $0)
+        }
+        .sheet(isPresented: $browser.showingActionSearch, onDismiss: { browser.finishActionSearch(openWindow: openWindow) }) {
+            ActionSearchSheet(browser: browser)
+        }
     }
 }
 
@@ -146,8 +231,8 @@ private struct PaneContainer: View {
             if browser.tab.split {
                 HStack(spacing: 7) {
                     Circle().fill(active ? Color.accentColor : .secondary.opacity(0.3)).frame(width: 6, height: 6)
-                    Text(pane.location?.name ?? "主页").font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Text(pane.directory?.path ?? pane.location?.url.path ?? "").font(.caption).foregroundStyle(.secondary)
+                    Text(pane.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Text(pane.remoteLocation?.path.absolute ?? pane.directory?.path ?? pane.location?.url.path ?? "").font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
                 }
@@ -158,8 +243,11 @@ private struct PaneContainer: View {
                 .accessibilityLabel("\(position)，\(active ? "活动" : "非活动")，\(pane.location?.name ?? "主页")")
                 Divider()
             }
-            if pane.isHome { HomePanel(browser: browser, pane: pane) }
-            else { listing }
+            if let remote = pane.remoteLocation { RemoteDirectoryView(browser: browser, pane: pane, location: remote) }
+            else if pane.isHome { HomePanel(browser: browser, pane: pane) }
+            else if pane.viewMode == .columns, pane.directory != nil, !pane.showsSource {
+                ColumnBrowser(browser: browser, pane: pane) { listing }
+            } else { listing }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
@@ -174,10 +262,27 @@ private struct PaneContainer: View {
 
     private var listing: some View {
         VStack(spacing: 0) {
-            if !pane.query.isEmpty {
+            if !pane.missingLibraryMembers.isEmpty {
+                Menu("部分资料未显示 · \(pane.missingLibraryMembers.count) 个位置") {
+                    ForEach(pane.missingLibraryMembers, id: \.self) { Text($0) }
+                }
+                .padding(.horizontal, 9).frame(height: 26)
+                Divider()
+            }
+            if pane.hasSearch {
                 HStack(spacing: 8) {
                     if pane.searching { ProgressView().controlSize(.small) }
-                    Text(pane.searchStopped ? "搜索已取消" : pane.isSearch ? "递归搜索 · \(pane.rows.count) 项" : "筛选本层 · \(pane.rows.count) 项")
+                    if pane.searchStopped { Text("搜索已取消") }
+                    else if pane.advancedSearch != nil {
+                        Text("高级搜索 · \(pane.rows.count) 项")
+                        if let root = pane.directory {
+                            Text(root.path).lineLimit(1).truncationMode(.middle)
+                                .foregroundStyle(.secondary).help(AdvancedSearch.scopeDescription)
+                        }
+                        Button("条件…") { browser.editAdvancedSearch(in: pane) }.buttonStyle(.link)
+                    } else {
+                        Text(pane.isSearch ? "递归搜索 · \(pane.rows.count) 项" : "筛选本层 · \(pane.rows.count) 项")
+                    }
                     if pane.skipped > 0 { Text("跳过 \(pane.skipped) 个无法读取的位置").foregroundStyle(.secondary) }
                     Spacer(minLength: 2)
                     if pane.searching { Button("取消") { pane.stopSearch() }.buttonStyle(.link) }
@@ -199,7 +304,8 @@ private struct PaneContainer: View {
             ZStack {
                 FileSurface(browser: browser, pane: pane, entries: pane.rows, selection: pane.selection,
                             extensions: browser.settings.extensions, checkboxes: browser.settings.checkboxes,
-                            search: pane.isSearch, sort: pane.sort, ascending: pane.ascending, visibleColumns: pane.visibleColumns,
+                            search: pane.showsSource, sort: pane.sort, ascending: pane.ascending, visibleColumns: pane.visibleColumns,
+                            columnWidths: pane.columnWidths,
                             grouping: pane.grouping,
                             renameRequest: pane.renameRequest, focusRequest: pane.focusRequest,
                             revealSelection: pane.revealSelection, scrollRequest: pane.scrollRequest,
@@ -215,17 +321,21 @@ private struct PaneContainer: View {
                             Button("选择位置授权…") { browser.grantLocation() }
                         }
                     }.padding()
-                } else if pane.rows.isEmpty && !pane.query.isEmpty && !pane.searching {
+                } else if pane.rows.isEmpty && pane.hasSearch && !pane.searching {
                     VStack(spacing: 9) {
                         Text("没有匹配项目").font(.headline)
                         HStack {
-                            Button(pane.scope == .recursive ? "筛选本层" : "搜索子文件夹") {
-                                pane.applySearch(pane.filter, scope: pane.scope == .recursive ? .current : .recursive)
+                            if pane.advancedSearch != nil {
+                                Button("调整条件…") { browser.editAdvancedSearch(in: pane) }
+                            } else if pane.resourceLibraryID == nil {
+                                Button(pane.scope == .recursive ? "筛选本层" : "搜索子文件夹") {
+                                    pane.applySearch(pane.filter, scope: pane.scope == .recursive ? .current : .recursive)
+                                }
                             }
                             Button("清除条件") { pane.applySearch(""); browser.focus(.files) }
                         }
                     }.padding()
-                } else if pane.rows.isEmpty {
+                } else if pane.rows.isEmpty && !pane.searching {
                     if pane.loading { ProgressView("正在读取…").controlSize(.small).allowsHitTesting(false) }
                     else { Text("此文件夹为空").foregroundStyle(.secondary).allowsHitTesting(false) }
                 }
@@ -357,7 +467,10 @@ private struct WindowLifecycle: NSViewRepresentable {
                     return event
                 }
                 observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
-                    [weak self] _ in MainActor.assumeIsolated { self?.browser?.closeAllTerminals() }
+                    [weak self] _ in MainActor.assumeIsolated {
+                        self?.browser?.saveWorkspace()
+                        self?.browser?.closeAllTerminals()
+                    }
                 }
             }
         }

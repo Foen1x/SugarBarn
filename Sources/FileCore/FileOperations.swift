@@ -45,13 +45,15 @@ public enum TransferOutcome: Sendable {
 private final class CopyContext {
     let cancel: CancellationFlag
     let progress: (Int64) -> Void
+    let boundary: () -> Void
     var completed: Int64 = 0
     var lastBytes: Int64 = 0
     var lastUpdate = ProcessInfo.processInfo.systemUptime
 
-    init(cancel: CancellationFlag, progress: @escaping (Int64) -> Void) {
+    init(cancel: CancellationFlag, progress: @escaping (Int64) -> Void, boundary: @escaping () -> Void) {
         self.cancel = cancel
         self.progress = progress
+        self.boundary = boundary
     }
 }
 
@@ -60,6 +62,10 @@ private let copyCallback: copyfile_callback_t = { what, stage, state, _, _, poin
     let context = Unmanaged<CopyContext>.fromOpaque(pointer).takeUnretainedValue()
     // Continuing after a failed write can make copyfile retry the same offset.
     if context.cancel.isCancelled || stage == COPYFILE_ERR { return COPYFILE_QUIT }
+    if what == COPYFILE_RECURSE_FILE && stage == COPYFILE_START {
+        context.boundary()
+        if context.cancel.isCancelled { return COPYFILE_QUIT }
+    }
     if what == COPYFILE_COPY_DATA {
         var count: off_t = 0
         if copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &count) == 0 {
@@ -114,14 +120,43 @@ public enum FileOperations {
         return url
     }
 
-    public static func rename(_ source: URL, name: String) throws -> UndoRecord? {
+    public static func createDirectories(below reference: FileReference, components: [String]) throws -> URL {
+        let base = try reference.resolve().resolvingSymlinksInPath()
+        let names = try components.map(validatedName)
+        let expected = try FileIdentity(base)
+        var descriptor = base.withUnsafeFileSystemRepresentation { open($0!, O_SEARCH | O_NOFOLLOW | O_CLOEXEC) }
+        guard descriptor >= 0 else { throw posixError(errno, base) }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, FileIdentity(info).sameObject(as: expected) else {
+            throw FileProblem("目标父目录已变更。")
+        }
+        try reference.verify(base)
+        var current = base
+        for name in names {
+            current.appendPathComponent(name, isDirectory: true)
+            if mkdirat(descriptor, name, 0o777) != 0, errno != EEXIST { throw posixError(errno, current) }
+            let child = openat(descriptor, name, O_SEARCH | O_NOFOLLOW | O_CLOEXEC)
+            guard child >= 0 else { throw posixError(errno, current) }
+            close(descriptor)
+            descriptor = child
+        }
+        guard fstat(descriptor, &info) == 0, try FileIdentity(current).sameObject(as: FileIdentity(info)) else {
+            throw FileProblem("目标目录在创建期间已移动。")
+        }
+        return current
+    }
+
+    public static func rename(_ source: URL, name: String, expected: FileIdentity? = nil) throws -> UndoRecord? {
         let parent = source.deletingLastPathComponent()
         let destination = parent.appendingPathComponent(try validatedName(name))
         guard destination.path != source.path else { return nil }
         let identity = try FileIdentity(source)
+        if let expected, identity != expected { throw FileProblem("预览后待重命名的项目已变更。") }
         let parentIdentity = try FileIdentity(parent, follow: true)
         let volume = try VolumeReference(source)
-        if try FileIdentity.existing(destination)?.sameObject(as: identity) == true,
+        if (try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?.volumeSupportsCaseSensitiveNames != true,
+           try FileIdentity.existing(destination)?.sameObject(as: identity) == true,
            source.lastPathComponent.compare(destination.lastPathComponent, options: [.caseInsensitive, .literal]) == .orderedSame {
             try renameItem(source, destination, flags: 0)
         } else {
@@ -130,8 +165,9 @@ public enum FileOperations {
         return try undoRecord(source, destination, parentIdentity, volume)
     }
 
-    public static func trash(_ source: URL) throws -> UndoRecord {
+    public static func trash(_ source: URL, expected: FileIdentity? = nil) throws -> UndoRecord {
         let identity = try FileIdentity(source)
+        if let expected, identity != expected { throw FileProblem("预览后待移入废纸篓的项目已变更。") }
         let parent = try FileIdentity(source.deletingLastPathComponent(), follow: true)
         let volume = try VolumeReference(source)
         var result: NSURL?
@@ -181,7 +217,9 @@ public enum FileOperations {
     public static func transfer(
         _ source: URL, to directory: URL, name: String? = nil, kind: TransferKind,
         targetVolume: VolumeReference, cancel: CancellationFlag, choice: ConflictChoice? = nil,
-        expectedTarget: FileIdentity? = nil, onProgress: @escaping (Int64) -> Void = { _ in }
+        expectedTarget: FileIdentity? = nil, expectedSource: FileIdentity? = nil,
+        onFileBoundary: @escaping () -> Void = {},
+        onProgress: @escaping (Int64) -> Void = { _ in }
     ) throws -> TransferOutcome {
         try cancel.check()
         guard try VolumeReference(directory) == targetVolume else {
@@ -189,6 +227,7 @@ public enum FileOperations {
         }
         try destinationAllowed(source: source, directory: directory)
         let sourceIdentity = try FileIdentity(source)
+        if let expectedSource, sourceIdentity != expectedSource { throw FileProblem("预览后来源已变更。") }
         let targetDirectoryIdentity = try FileIdentity(directory, follow: true)
         let originalParent = try FileIdentity(source.deletingLastPathComponent(), follow: true)
         let sourceVolume = try VolumeReference(source.deletingLastPathComponent())
@@ -235,7 +274,7 @@ public enum FileOperations {
             }
         }
         let temporary = staging.appendingPathComponent("item")
-        try copy(source, temporary, cancel: cancel, onProgress: onProgress)
+        try copy(source, temporary, cancel: cancel, onFileBoundary: onFileBoundary, onProgress: onProgress)
         try cancel.check()
         try validateDestination(directory, identity: targetDirectoryIdentity, volume: targetVolume)
         guard try FileIdentity(source) == sourceIdentity else { throw FileProblem("复制期间来源已变更，原件已保留。") }
@@ -285,10 +324,11 @@ public enum FileOperations {
     }
 
     private static func copy(_ source: URL, _ target: URL, cancel: CancellationFlag,
+                             onFileBoundary: @escaping () -> Void,
                              onProgress: @escaping (Int64) -> Void) throws {
         guard let state = copyfile_state_alloc() else { throw FileProblem("无法初始化文件复制。") }
         defer { copyfile_state_free(state) }
-        let context = CopyContext(cancel: cancel, progress: onProgress)
+        let context = CopyContext(cancel: cancel, progress: onProgress, boundary: onFileBoundary)
         let pointer = Unmanaged.passUnretained(context).toOpaque()
         let callback = unsafeBitCast(copyCallback, to: UnsafeRawPointer.self)
         guard copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CTX), pointer) == 0,

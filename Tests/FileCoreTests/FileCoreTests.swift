@@ -40,6 +40,70 @@ final class FileCoreTests: XCTestCase {
         return result
     }
 
+    func testBatchRenameRulesPreviewAndUndoAcrossNestedPaths() throws {
+        let directory = try folder("draft")
+        let child = try file("draft.txt", text: "original", in: directory)
+        var rules = RenameRules()
+        rules.find = "draft"
+        rules.replacement = "定稿"
+        rules.prefix = "项目-"
+        rules.suffix = "-"
+        rules.numberItems = true
+        rules.firstNumber = 8
+
+        let rows = BatchRename.preview([FileReference(directory), FileReference(child)], rules: rules)
+        XCTAssertEqual(rows.map(\.newName), ["项目-定稿-08", "项目-定稿-09.txt"])
+        XCTAssertTrue(rows.allSatisfy { $0.issues.isEmpty })
+        let outcome = BatchRename.apply(rows)
+        XCTAssertTrue(outcome.failures.isEmpty)
+        let newDirectory = root.appendingPathComponent("项目-定稿-08")
+        let newChild = newDirectory.appendingPathComponent("项目-定稿-09.txt")
+        XCTAssertEqual(outcome.resultingPaths(for: [directory, child]), [newDirectory.path, newChild.path])
+        XCTAssertEqual(try String(contentsOf: newChild, encoding: .utf8), "original")
+
+        for record in outcome.undoRecords.reversed() { _ = try FileOperations.restore(record) }
+        XCTAssertEqual(try String(contentsOf: child, encoding: .utf8), "original")
+    }
+
+    func testBatchRenameDetectsInvalidDuplicateAndOccupiedNames() throws {
+        let first = try file("x.txt", text: "first")
+        let second = try file("xx.txt", text: "second")
+        _ = try file("new.txt", text: "occupied")
+        let references = [FileReference(first), FileReference(second)]
+        var rules = RenameRules()
+        rules.find = "x"
+        rules.prefix = "new"
+        let rows = BatchRename.preview(references, rules: rules)
+        XCTAssertEqual(rows.map(\.newName), ["new.txt", "new.txt"])
+        XCTAssertTrue(rows.allSatisfy { $0.issues.contains("组内重名") && $0.issues.contains("磁盘已有同名项目") })
+        XCTAssertEqual(BatchRename.apply(rows).undoRecords.count, 0)
+        rules.prefix = "bad/name"
+        XCTAssertTrue(BatchRename.preview(references, rules: rules).allSatisfy { !$0.issues.isEmpty })
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "first")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "second")
+    }
+
+    func testBatchRenameRejectsNewConflictAndReplacedSourceAfterPreview() throws {
+        let first = try file("a.txt", text: "original")
+        let second = try file("b.txt", text: "original")
+        let third = try file("c.txt", text: "untouched")
+        var rules = RenameRules()
+        rules.prefix = "new-"
+        let rows = BatchRename.preview([first, second, third].map { FileReference($0) }, rules: rules)
+        XCTAssertTrue(rows.allSatisfy { $0.issues.isEmpty })
+        let occupied = try file("new-a.txt", text: "occupied")
+        _ = try FileOperations.rename(second, name: "kept-b.txt")
+        _ = try file("b.txt", text: "replacement")
+
+        let result = BatchRename.apply(rows)
+        XCTAssertEqual(result.failures.count, 2)
+        XCTAssertEqual(result.undoRecords.count, 1)
+        XCTAssertEqual(try String(contentsOf: occupied, encoding: .utf8), "occupied")
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "original")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "replacement")
+        XCTAssertEqual(try String(contentsOf: XCTUnwrap(result.undoRecords.first).current, encoding: .utf8), "untouched")
+    }
+
     func testCollectSixFilesWithSameNameAndKeepOriginals() throws {
         let target = try folder("交付")
         var sources: [URL: String] = [:]

@@ -18,7 +18,7 @@ final class BrowserTab: Identifiable {
 
     var active: Pane { onRight && split ? right ?? left : left }
     var opposite: Pane? { split ? (onRight ? left : right) : nil }
-    var label: String { left.location?.name ?? "主页" }
+    var label: String { left.title }
 }
 
 enum BottomPanel { case stack, terminal }
@@ -32,30 +32,46 @@ final class Browser {
     let operations = OperationCenter.shared
     var tabs: [BrowserTab] = []
     var activeID = UUID()
+    var workspaceID: UUID?
+    var workspaceModules = WorkspaceModuleLayout.productDefault
+    var hiddenWorkspaceModules: Set<WorkspaceModule> = []
+    var editingWorkspaceModules = false
+    var showingWorkspaces = false
+    var resourceLibraryDraft: ResourceLibraryEdit?
     var bottom: BottomPanel?
     var showingTasks = false
+    var showingActionSearch = false
+    var showingConditionalSelection = false
+    var searchedActionID: String?
+    var menuEditor: MenuEditorRequest?
+    var showingToolbarEditor = false
     var focusTarget: FocusTarget = .files
     var focusRevision = 0
-    private(set) var terminalSessions: [FileTerminal] = []
+    var terminalSessions: [FileTerminal] = []
     private var terminalID: UUID?
     var terminal: FileTerminal? { terminalSessions.first { $0.id == terminalID } }
     var sidebarFocus = 0
     var info: FileEntry?
+    var showingInspector = false
+    var permissionRequest: PermissionRequest?
+    var comparisonRequest: ComparisonRequest?
+    var syncRequest: ComparisonRequest?
+    var diskSurveyRequest: DiskSurveyRequest?
+    var developerToolRequest: DeveloperToolRequest?
+    var remotePairingRequest: RemotePairingRequest?
+    var legacySCPRequest: RemoteMapping?
+    var remoteActionPreview: RemoteAction?
+    var showingRemoteActions = false
+    var remoteActionQueued = false
+    var archiveRequest: ArchiveRequest?
+    var batchRename: BatchRenameRequest?
+    var advancedSearchRequest: AdvancedSearchRequest?
     var dragMessage: String?
     @ObservationIgnored private var preview: FilePreview?
 
     init() {
         if library.settings.startup == .workspace, let snapshot = library.workspace {
-            tabs = snapshot.tabs.map { saved in
-                let tab = BrowserTab(saved.left, hidden: library.settings.hidden)
-                if saved.split {
-                    tab.right = Pane(location: saved.right, showHidden: library.settings.hidden)
-                    tab.split = true
-                    tab.onRight = saved.onRight
-                }
-                return tab
-            }
-            if tabs.indices.contains(snapshot.active) { activeID = tabs[snapshot.active].id }
+            restoreWorkspace(currentNamedLayout(in: snapshot))
         }
         if tabs.isEmpty {
             let initial = library.settings.startup == .home ? nil : library.settings.startupFolder ?? defaultLocation
@@ -74,10 +90,7 @@ final class Browser {
     var settings: Preferences { library.settings }
 
     func saveWorkspace() {
-        library.workspace = WorkspaceSnapshot(
-            tabs: tabs.map { TabSnapshot(left: $0.left.location, right: $0.right?.location, split: $0.split, onRight: $0.onRight) },
-            active: tabs.firstIndex { $0.id == activeID } ?? 0
-        )
+        library.workspace = currentNamedLayout(in: workspaceSnapshot())
     }
 
     func openTab(_ location: LocationReference?, activate: Bool = true) {
@@ -86,7 +99,16 @@ final class Browser {
         if activate { activateTab(tab) } else { saveWorkspace() }
     }
 
-    func newTab() { openTab(pane.location) }
+    func newTab() {
+        if let remote = pane.remoteLocation {
+            openTab(nil)
+            navigateRemote(remote)
+            return
+        }
+        let library = pane.resourceLibrary
+        openTab(library == nil ? pane.location : nil)
+        if let library { openResourceLibrary(library) }
+    }
 
     func activateTab(_ target: BrowserTab) {
         activeID = target.id
@@ -114,11 +136,17 @@ final class Browser {
 
     func toggleSplit() {
         if tab.split {
-            if tab.onRight { tab.left.navigate(tab.right?.location) }
+            if tab.onRight {
+                if let remote = tab.right?.remoteLocation { tab.left.navigate(remote: remote) }
+                else if let id = tab.right?.resourceLibraryID { tab.left.navigate(toLibrary: id) }
+                else { tab.left.navigate(tab.right?.location) }
+            }
             tab.split = false
             tab.onRight = false
         } else {
             tab.right = Pane(location: tab.left.location, showHidden: settings.hidden)
+            if let id = tab.left.resourceLibraryID { tab.right?.navigate(toLibrary: id) }
+            if let remote = tab.left.remoteLocation { tab.right?.navigate(remote: remote) }
             tab.onRight = false
             tab.split = true
         }
@@ -176,6 +204,11 @@ final class Browser {
         saveWorkspace()
     }
 
+    var canGoUp: Bool {
+        if let remote = pane.remoteLocation { return remote.path.parent() != nil }
+        return pane.directory.map { $0.path != "/" } == true
+    }
+
     func refreshAll() {
         for tab in tabs {
             tab.left.reload()
@@ -198,6 +231,7 @@ final class Browser {
     }
 
     func openAddress(_ input: String) -> Bool {
+        if handleRemoteAddress(input) { return true }
         let expanded = (input.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
         guard expanded.hasPrefix("/") else { showError("无法打开路径", "请输入绝对路径或以 ~/ 开头的路径。"); return false }
         let url = URL(fileURLWithPath: expanded).standardizedFileURL
@@ -226,6 +260,11 @@ final class Browser {
     }
 
     func openLocation(_ reference: LocationReference) {
+        if reference.volume?.smbURL != nil {
+            // The directory listing checks connectivity off the main thread.
+            navigate(reference)
+            return
+        }
         guard let url = reference.availableURL else {
             library.refreshVolumes()
             showError("位置离线", "请重新连接「\(reference.volume?.name ?? reference.name)」。\n\(reference.url.path)")
@@ -270,9 +309,23 @@ final class Browser {
         if !preview.show() { info = first }
     }
 
+    func showRemotePreview(_ entry: FileEntry, removing folder: URL) throws {
+        preview?.close()
+        let panel = FilePreview(entries: [entry]) { [weak self] in
+            try? FileManager.default.removeItem(at: folder)
+            self?.focus(.files)
+        }
+        preview = panel
+        guard panel.show() else { throw FileProblem("快速查看不可用。") }
+    }
+
     func copyPaths(_ urls: [URL]) {
+        copyText(urls.map(\.path).joined(separator: "\n"))
+    }
+
+    func copyText(_ text: String) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     func stash(_ entries: [FileEntry]) {
@@ -304,6 +357,46 @@ final class Browser {
                 }
             } catch { showError("无法重命名「\(entry.name)」", error.localizedDescription) }
         }
+    }
+
+    func renameResult(_ entry: FileEntry, reference: FileReference, in pane: Pane) {
+        let alert = NSAlert()
+        alert.messageText = "重命名「\(entry.name)」"
+        alert.informativeText = entry.url.deletingLastPathComponent().path
+        let field = EntryNameField(frame: NSRect(x: 0, y: 0, width: 350, height: 24))
+        field.stringValue = entry.name
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "重命名")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        DispatchQueue.main.async { field.selectName(includingExtension: entry.browsable) }
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        rename(entry, reference: reference, to: field.stringValue, pane: pane)
+    }
+
+    func confirmMove(_ sources: [FileReference], to destination: URL) -> Bool {
+        let folders = Set(sources.map { $0.location.url.deletingLastPathComponent().path }).sorted()
+        let alert = NSAlert()
+        alert.messageText = "移动 \(sources.count) 项"
+        alert.informativeText = "目标目录\n\(destination.path)\n\n来源目录"
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 390, height: 104))
+        scroll.hasVerticalScroller = true
+        let paths = NSTextView(frame: scroll.bounds)
+        paths.string = folders.joined(separator: "\n")
+        paths.isEditable = false
+        paths.isSelectable = false
+        paths.isVerticallyResizable = true
+        paths.autoresizingMask = [.width]
+        paths.textContainer?.widthTracksTextView = true
+        paths.font = .systemFont(ofSize: NSFont.systemFontSize)
+        paths.setAccessibilityLabel("来源目录")
+        scroll.documentView = paths
+        alert.accessoryView = scroll
+        let move = alert.addButton(withTitle: "移动")
+        move.keyEquivalent = "\r"
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        alert.window.initialFirstResponder = move
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func create(in directory: URL, folder: Bool) {
@@ -392,7 +485,9 @@ final class Browser {
     }
 
     func canWrite(_ directory: URL) -> Bool {
-        FileManager.default.isWritableFile(atPath: directory.path)
+        if RemoteMounts.shared.isReleasing(directory) || RemoteMounts.shared.isUnverifiedMountDestination(directory)
+            || SMBMount.covering(directory)?.readOnly == true { return false }
+        return FileManager.default.isWritableFile(atPath: directory.path)
         && (try? directory.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly != true
     }
 
@@ -402,24 +497,40 @@ final class Browser {
     }
 
     func showTerminal(at specified: URL? = nil, new: Bool = false) {
+        let embedded = workspaceModules.placement(of: .terminal) != .none
+        if specified == nil, !new, isWorkspaceModuleVisible(.terminal), terminal != nil {
+            hideWorkspaceModule(.terminal)
+            return
+        }
         if specified == nil, !new, bottom == .terminal {
             bottom = nil
             focus(.files)
             return
         }
-        if new || specified != nil || terminal == nil {
+        if specified == nil, let location = pane.remoteLocation {
+            revealRemoteTerminal(at: location, new: new)
+            return
+        }
+        if !new, specified == nil, terminal?.remote != nil,
+           let previous = terminalSessions.last(where: { $0.remote == nil && !$0.exited }) {
+            selectTerminal(previous)
+            return
+        }
+        if new || specified != nil || terminal == nil || terminal?.remote != nil {
             guard let directory = specified ?? pane.directory else { return }
             let session = FileTerminal(directory: directory)
             terminalSessions.append(session)
             terminalID = session.id
         }
-        bottom = .terminal
+        if embedded { hiddenWorkspaceModules.remove(.terminal) }
+        else { bottom = .terminal }
         focus(.terminal)
     }
 
     func selectTerminal(_ session: FileTerminal) {
         terminalID = session.id
-        bottom = .terminal
+        if workspaceModules.placement(of: .terminal) == .none { bottom = .terminal }
+        else { hiddenWorkspaceModules.remove(.terminal) }
         focus(.terminal)
     }
 
@@ -448,8 +559,9 @@ final class FileClipboard {
     private(set) var revision = 0
     private var changeCount = -1
     private var cutItems: [FileReference] = []
+    private var cutShowsSource = false
 
-    func write(_ urls: [URL], moving: Bool) {
+    func write(_ urls: [URL], moving: Bool, showsSource: Bool = false) {
         guard !urls.isEmpty else { return }
         let board = NSPasteboard.general
         board.clearContents()
@@ -458,6 +570,7 @@ final class FileClipboard {
         revision += 1
         cutPaths = moving ? Set(urls.map(\.path)) : []
         cutItems = moving ? urls.map { FileReference($0) } : []
+        cutShowsSource = moving && showsSource
     }
 
     func refresh() {
@@ -478,7 +591,15 @@ final class FileClipboard {
         let moving = urls.contains(where: marked)
         if moving {
             guard browser.canWrite(directory) else { showError("目标目录不可写", directory.path); return }
-            browser.transfer(cutItems, to: directory, kind: .move)
+            let target = FileReference(directory, follow: true)
+            let sources = cutItems
+            let sourceChangeCount = changeCount
+            if cutShowsSource, !browser.confirmMove(sources, to: directory) { return }
+            guard sourceChangeCount == NSPasteboard.general.changeCount else {
+                showError("剪贴板已变更", "请重新选择要移动的项目。")
+                return
+            }
+            browser.operations.enqueue(sources.map { TransferItem(reference: $0) }, target: target, kind: .move)
             cutPaths.removeAll()
             cutItems.removeAll()
         } else {

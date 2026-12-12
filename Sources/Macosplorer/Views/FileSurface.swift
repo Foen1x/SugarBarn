@@ -8,6 +8,24 @@ protocol FileInputSurface: AnyObject {
     var actions: FileSurface.Coordinator? { get set }
 }
 
+@MainActor
+enum FileDragSelection {
+    static var references: [String: FileReference] = [:]
+
+    static func begin(_ urls: [URL]) {
+        references = Dictionary(urls.map { ($0.path, FileReference($0)) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func sources(for info: NSDraggingInfo) -> [FileReference]? {
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if info.draggingSource is FileInputSurface {
+            let captured = urls.compactMap { references[$0.path] }
+            return captured.count == urls.count ? captured : nil
+        }
+        return urls.map { FileReference($0) }
+    }
+}
+
 final class FileTable: NSTableView, FileInputSurface {
     weak var actions: FileSurface.Coordinator?
     override func becomeFirstResponder() -> Bool {
@@ -166,6 +184,7 @@ struct FileSurface: NSViewRepresentable {
     let sort: DirectorySort
     let ascending: Bool
     let visibleColumns: Set<DetailColumn>
+    let columnWidths: [DetailColumn: CGFloat]
     let grouping: FileGrouping
     let renameRequest: Int
     let focusRequest: Int
@@ -181,7 +200,7 @@ struct FileSurface: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.contentView.postsBoundsChangedNotifications = true
-        if pane.viewMode == .details { context.coordinator.makeTable(in: scroll) }
+        if pane.viewMode != .icons { context.coordinator.makeTable(in: scroll) }
         else { context.coordinator.makeGrid(in: scroll) }
         context.coordinator.attach(scroll)
         return scroll
@@ -199,6 +218,7 @@ struct FileSurface: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSCollectionViewDataSource,
         NSCollectionViewDelegate, NSTextFieldDelegate {
         private var source: FileSurface
+        private var appliedWidths: [DetailColumn: CGFloat] = [:]
         private var rows: [FileEntry] = []
         private var rowByID: [String: Int] = [:]
         private var groupHeaders: [Int: String] = [:]
@@ -219,6 +239,8 @@ struct FileSurface: NSViewRepresentable {
         private var requestedRename = -1
         private var requestedReveal = -1
         private var requestedOffset = -1
+        private var remoteDropTarget: FileReference?
+        private var remoteDropOperation: TransferKind?
         var checkboxes: Bool { source.checkboxes }
 
         init(_ source: FileSurface) {
@@ -235,7 +257,8 @@ struct FileSurface: NSViewRepresentable {
             view.rowHeight = 27
             view.style = .fullWidth
             view.intercellSpacing = NSSize(width: 8, height: 1)
-            view.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+            appliedWidths = source.columnWidths
+            view.columnAutoresizingStyle = appliedWidths.isEmpty ? .firstColumnOnlyAutoresizingStyle : .noColumnAutoresizing
             view.delegate = self
             view.dataSource = self
             view.target = self
@@ -248,7 +271,7 @@ struct FileSurface: NSViewRepresentable {
                 let column = NSTableColumn(identifier: .init(detail.rawValue))
                 column.title = detail.title
                 column.minWidth = detail.minimumWidth
-                column.width = source.pane.columnWidths[detail] ?? detail.width
+                column.width = appliedWidths[detail] ?? detail.width
                 if let sort = DirectorySort(rawValue: detail.title) {
                     column.sortDescriptorPrototype = NSSortDescriptor(key: sort.rawValue, ascending: true)
                 }
@@ -259,7 +282,7 @@ struct FileSurface: NSViewRepresentable {
                 }
                 view.addTableColumn(column)
             }
-            view.registerForDraggedTypes([.fileURL])
+            view.registerForDraggedTypes([.fileURL, RemoteDrag.pasteboardType])
             view.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
             view.setDraggingSourceOperationMask(.copy, forLocal: false)
             view.setAccessibilityLabel("文件详情列表")
@@ -284,7 +307,7 @@ struct FileSurface: NSViewRepresentable {
             view.register(IconItem.self, forItemWithIdentifier: .init("icon"))
             view.register(FileGroupHeader.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
                           withIdentifier: .init("group"))
-            view.registerForDraggedTypes([.fileURL])
+            view.registerForDraggedTypes([.fileURL, RemoteDrag.pasteboardType])
             view.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
             view.setDraggingSourceOperationMask(.copy, forLocal: false)
             view.setAccessibilityLabel("文件图标视图")
@@ -317,6 +340,16 @@ struct FileSurface: NSViewRepresentable {
             source = next
             syncing = true
             defer { syncing = false }
+            if let table, appliedWidths != next.columnWidths {
+                appliedWidths = next.columnWidths
+                table.columnAutoresizingStyle = .noColumnAutoresizing
+                for column in table.tableColumns {
+                    guard let detail = DetailColumn(rawValue: column.identifier.rawValue) else { continue }
+                    column.width = appliedWidths[detail] ?? detail.width
+                }
+                if appliedWidths.isEmpty { table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle }
+                table.tile()
+            }
             let list = next.entries
             if changed {
                 rows = list
@@ -457,26 +490,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         func headerMenu(_ column: Int) -> NSMenu {
-            let pane = source.pane
-            let menu = commandMenu(source.browser.sortCommands(pane) + source.browser.groupCommands(pane))
-            menu.addItem(.separator())
-            let columns = NSMenuItem(title: "选列", action: nil, keyEquivalent: "")
-            columns.submenu = commandMenu(DetailColumn.optionalColumns.map { detail in
-                FileCommand(title: detail.title, icon: pane.visibleColumns.contains(detail) ? "checkmark" : "square") {
-                    if !pane.visibleColumns.insert(detail).inserted { pane.visibleColumns.remove(detail) }
-                }
-            })
-            menu.addItem(columns)
-            menu.addItem(ActionMenuItem(.init(title: "恢复列宽", icon: "arrow.left.and.right") { [weak self] in
-                guard let self, let table else { return }
-                for column in table.tableColumns {
-                    guard let detail = DetailColumn(rawValue: column.identifier.rawValue) else { continue }
-                    column.width = detail.width
-                }
-                pane.columnWidths.removeAll()
-                table.tile()
-            }))
-            return menu
+            source.browser.configuredMenu(.column, defaults: source.browser.columnMenu(source.pane))
         }
 
         func key(_ event: NSEvent) -> Bool {
@@ -487,6 +501,24 @@ struct FileSurface: NSViewRepresentable {
                 _ = self.menu(index: index).popUp(positioning: nil, at: point, in: view)
             }
             if handled { return true }
+            if source.pane.viewMode == .columns, !source.pane.showsSource,
+               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+                if event.keyCode == 123, let directory = source.pane.directory, let parent = source.pane.columnAncestors.last {
+                    activate()
+                    source.browser.navigate(LocationReference(parent), in: source.pane, selecting: [directory.path])
+                    return true
+                }
+                if event.keyCode == 124, let entry = source.pane.selected.first, entry.browsable {
+                    activate()
+                    guard (try? FileEntry(URL(fileURLWithPath: entry.url.path)).browsable) == true else {
+                        showError("目录已变更", entry.url.path)
+                        source.pane.reload()
+                        return true
+                    }
+                    source.browser.navigate(LocationReference(entry.url), in: source.pane)
+                    return true
+                }
+            }
             let modifiers = event.modifierFlags.intersection([.command, .control, .option])
             if event.keyCode == 48, modifiers.isEmpty {
                 if event.modifierFlags.contains(.shift) { source.browser.focus(.sidebar) }
@@ -644,9 +676,12 @@ struct FileSurface: NSViewRepresentable {
         }
 
         func tableViewColumnDidResize(_ notification: Notification) {
-            guard !syncing, let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
+            guard !syncing, let table, table.headerView?.resizedColumn != -1,
+                  let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
                   let detail = DetailColumn(rawValue: column.identifier.rawValue) else { return }
+            appliedWidths[detail] = column.width
             source.pane.columnWidths[detail] = column.width
+            table.columnAutoresizingStyle = .noColumnAutoresizing
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -713,7 +748,10 @@ struct FileSurface: NSViewRepresentable {
                 group?.isHidden = groupHeaders[row] == nil
                 cell.textField?.stringValue = entry.displayName(showExtensions: source.extensions)
                 cell.imageView?.image = IconCache.icon(for: entry)
-                cell.textField?.toolTip = entry.url.path
+                cell.textField?.toolTip = [entry.url.path, entry.cloudStatus?.rawValue].compactMap { $0 }.joined(separator: "\n")
+                if let status = entry.cloudStatus {
+                    cell.textField?.stringValue += " · " + status.rawValue
+                }
                 cell.alphaValue = source.marked.contains(entry.id) ? 0.45 : 1
             case "type": cell.textField?.stringValue = entry.type
             case "size": cell.textField?.stringValue = entry.sizeLabel
@@ -757,10 +795,11 @@ struct FileSurface: NSViewRepresentable {
             item.reference = entry.id
             item.name.stringValue = entry.displayName(showExtensions: source.extensions)
             let parent = entry.url.deletingLastPathComponent().path
-            item.location.isHidden = !source.search
-            item.location.stringValue = source.search ? parent : ""
+            let detail = [source.search ? parent : nil, entry.cloudStatus?.rawValue].compactMap { $0 }
+            item.location.isHidden = detail.isEmpty
+            item.location.stringValue = detail.joined(separator: " · ")
             item.view.toolTip = entry.url.path
-            item.view.setAccessibilityLabel("\(entry.name)，\(entry.type)" + (source.search ? "，\(parent)" : ""))
+            item.view.setAccessibilityLabel(([entry.name, entry.type] + detail).joined(separator: "，"))
             item.view.alphaValue = source.marked.contains(entry.id) ? 0.45 : 1
             item.icon.image = IconCache.icon(for: entry)
             item.check.target = self
@@ -798,6 +837,16 @@ struct FileSurface: NSViewRepresentable {
             rows.indices.contains(row) ? rows[row].url as NSURL : nil
         }
 
+        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                       willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
+            FileDragSelection.begin(rowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].url : nil })
+        }
+
+        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                       endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+            FileDragSelection.references = [:]
+        }
+
         func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                        proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
             let target = destination(row)
@@ -811,6 +860,16 @@ struct FileSurface: NSViewRepresentable {
 
         func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> (any NSPasteboardWriting)? {
             row(for: indexPath).map { rows[$0].url as NSURL }
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
+                            willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
+            FileDragSelection.begin(indexPaths.compactMap { row(for: $0).map { rows[$0].url } })
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
+                            endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
+            FileDragSelection.references = [:]
         }
 
         func collectionView(_ collectionView: NSCollectionView, validateDrop info: NSDraggingInfo,
@@ -842,6 +901,9 @@ struct FileSurface: NSViewRepresentable {
         }
 
         private func validateDrop(_ info: NSDraggingInfo, target: URL?) -> NSDragOperation {
+            if info.draggingPasteboard.types?.contains(RemoteDrag.pasteboardType) == true {
+                return validateRemoteDrop(info, target: target)
+            }
             guard let target, source.browser.canWrite(target) else { clearDrag(); return [] }
             let urls = dragSources(info)
             let kind = dragKind(urls, target: target, info: info)
@@ -857,13 +919,52 @@ struct FileSurface: NSViewRepresentable {
 
         private func acceptDrop(_ info: NSDraggingInfo, target: URL?) -> Bool {
             defer { clearDrag() }
+            if info.draggingPasteboard.types?.contains(RemoteDrag.pasteboardType) == true {
+                guard let target, let reference = remoteDropTarget, reference.location.url.path == target.path,
+                      let kind = remoteDropOperation, source.browser.canWrite(target),
+                      let data = info.draggingPasteboard.data(forType: RemoteDrag.pasteboardType),
+                      let payload = try? JSONDecoder().decode(RemoteDrag.self, from: data), let entries = payload.entries else { return false }
+                guard source.browser.remoteDropIssue(payload, kind: kind) == nil, RemoteDragSession.claim(payload.id) else { return false }
+                do {
+                    return source.browser.enqueueDownload(entries, from: payload.location, to: try reference.resolve(), kind: kind)
+                } catch {
+                    showError("无法开始下载", error.localizedDescription)
+                    return false
+                }
+            }
             guard let target, !validateDrop(info, target: target).isEmpty else { return false }
             let urls = dragSources(info)
             source.browser.transfer(urls, to: target, kind: dragKind(urls, target: target, info: info))
             return true
         }
 
-        func clearDrag() { source.browser.dragMessage = nil }
+        private var remoteDropKind: TransferKind { NSEvent.modifierFlags.contains(.command) ? .move : .copy }
+
+        private func validateRemoteDrop(_ info: NSDraggingInfo, target: URL?) -> NSDragOperation {
+            let kind = remoteDropKind
+            let issue: String?
+            if let target {
+                if !source.browser.canWrite(target) { issue = "本机目标只读或无写入权限" }
+                else if let payload = RemoteDragSession.current { issue = source.browser.remoteDropIssue(payload, kind: kind) }
+                else { issue = "选区已变更，请重新拖动" }
+            } else { issue = "请选择可用的本机目录" }
+            let label = issue ?? "\(kind == .move ? "移动到本机" : "下载到本机") · \(target?.path ?? "")"
+            if source.browser.dragMessage != label { source.browser.dragMessage = label }
+            guard issue == nil, let target else {
+                remoteDropTarget = nil
+                remoteDropOperation = nil
+                return []
+            }
+            if remoteDropTarget?.location.url.path != target.path { remoteDropTarget = FileReference(target, follow: true) }
+            remoteDropOperation = kind
+            return kind == .move && info.draggingSourceOperationMask.contains(.move) ? .move : .copy
+        }
+
+        func clearDrag() {
+            remoteDropTarget = nil
+            remoteDropOperation = nil
+            source.browser.dragMessage = nil
+        }
     }
 }
 

@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 public struct FileEntry: Identifiable, Hashable, Sendable {
     public static let keys: Set<URLResourceKey> = [
         .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey,
-        .fileSizeKey, .contentModificationDateKey, .contentTypeKey
+        .fileSizeKey, .contentModificationDateKey, .contentTypeKey, .isUbiquitousItemKey
     ]
 
     public let url: URL
@@ -16,6 +16,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let size: Int
     public let modified: Date?
     public let type: String
+    public let cloudStatus: CloudFileStatus?
     public var id: String { url.path }
     public var name: String { url.lastPathComponent }
     public var browsable: Bool { isDirectory && !isPackage }
@@ -29,6 +30,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         isAlias = values.isAliasFile == true
         size = values.fileSize ?? 0
         modified = values.contentModificationDate
+        cloudStatus = CloudFileStatus.read(url, ubiquitous: values.isUbiquitousItem == true)
         type = isLink ? "符号链接" : isAlias ? "替身" : values.contentType?.localizedDescription ?? (isDirectory ? "文件夹" : "文件")
     }
 
@@ -92,6 +94,15 @@ public enum DirectoryReader {
         in directory: URL, query: String, showHidden: Bool, cancel: CancellationFlag,
         onBatch: ([FileEntry], Int) -> Void
     ) throws -> Int {
+        try scan(in: directory, showHidden: showHidden, cancel: cancel, onBatch: onBatch,
+                 nameMatches: { matches($0, query: query) }, include: { _ in true })
+    }
+
+    static func scan(
+        in directory: URL, showHidden: Bool, cancel: CancellationFlag,
+        onBatch: ([FileEntry], Int) -> Void, nameMatches: (String) -> Bool = { _ in true },
+        include: (FileEntry) throws -> Bool
+    ) throws -> Int {
         var skipped = 0
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
         if !showHidden { options.insert(.skipsHiddenFiles) }
@@ -104,8 +115,15 @@ public enum DirectoryReader {
         for case let url as URL in enumerator {
             try cancel.check()
             // The enumerator does not descend into symbolic links.
-            guard matches(url.lastPathComponent, query: query), let entry = try? FileEntry(url) else { continue }
-            batch.append(entry)
+            guard nameMatches(url.lastPathComponent) else { continue }
+            do {
+                let entry = try FileEntry(url)
+                if try include(entry) { batch.append(entry) }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                skipped += 1
+            }
             if batch.count == 128 {
                 onBatch(batch, skipped)
                 batch.removeAll(keepingCapacity: true)
@@ -123,7 +141,7 @@ public struct FileProblem: LocalizedError, Sendable {
     public var errorDescription: String? { message }
 }
 
-public struct FileIdentity: Equatable, Sendable {
+public struct FileIdentity: Equatable, Codable, Sendable {
     public let device: Int32
     public let inode: UInt64
     public let mode: UInt16
@@ -142,6 +160,10 @@ public struct FileIdentity: Equatable, Sendable {
             return follow ? fstatat(AT_FDCWD, path, &info, 0) : lstat(path, &info)
         }
         guard result == 0 else { throw posixError(errno, url) }
+        self.init(info)
+    }
+
+    init(_ info: stat) {
         device = info.st_dev
         inode = info.st_ino
         mode = info.st_mode
@@ -177,16 +199,34 @@ public struct VolumeReference: Equatable, Codable, Sendable {
     public let root: URL
     public let name: String
     public let uuid: String?
+    public let smbURL: URL?
+    public let smbAccountID: String?
 
     public init(_ location: URL) throws {
+        if let mount = SMBMount.covering(location) {
+            root = mount.root
+            name = mount.root.lastPathComponent
+            uuid = nil
+            smbURL = mount.serverURL
+            smbAccountID = mount.accountID
+            return
+        }
         let resolved = URL(fileURLWithPath: location.resolvingSymlinksInPath().path)
-        let info = try resolved.resourceValues(forKeys: [.volumeURLKey, .volumeNameKey, .volumeUUIDStringKey])
-        root = info.volume ?? URL(fileURLWithPath: "/")
+        let info = try resolved.resourceValues(forKeys: [.volumeURLKey, .volumeNameKey, .volumeUUIDStringKey, .volumeIsLocalKey])
+        let volumeRoot = info.volume ?? URL(fileURLWithPath: "/")
+        root = volumeRoot
         name = info.volumeName ?? root.lastPathComponent
         uuid = info.volumeUUIDString
+        smbURL = nil
+        smbAccountID = nil
     }
 
     public var currentRoot: URL? {
+        if let smbURL {
+            return SMBMount.mounted().first {
+                $0.root.path == root.path && $0.serverURL == smbURL && $0.accountID == smbAccountID
+            }?.root
+        }
         let volumes = FileManager.default.mountedVolumeURLs(
             includingResourceValuesForKeys: [.volumeUUIDStringKey, .volumeNameKey], options: []
         ) ?? []
@@ -236,6 +276,12 @@ public struct FileReference: Sendable {
         self.follow = follow
     }
 
+    public init(location: LocationReference, follow: Bool) {
+        self.location = location
+        self.follow = follow
+        identity = location.availableURL.flatMap { try? FileIdentity($0, follow: follow) }
+    }
+
     public func resolve() throws -> URL {
         guard let url = location.availableURL else {
             throw FileProblem("卷「\(location.volume?.name ?? location.name)」已断开 · \(location.url.path)")
@@ -245,7 +291,10 @@ public struct FileReference: Sendable {
     }
 
     public func verify(_ url: URL) throws {
-        let current = try FileIdentity(url, follow: follow)
+        try verifyIdentity(FileIdentity(url, follow: follow), at: url)
+    }
+
+    func verifyIdentity(_ current: FileIdentity, at url: URL) throws {
         guard let identity else { throw FileProblem("原项目不可用 · \(location.url.path)") }
         let volumeURL = !follow && current.symbolicLink ? url.deletingLastPathComponent() : url
         let currentVolume = try VolumeReference(volumeURL)

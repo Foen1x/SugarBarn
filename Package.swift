@@ -4,16 +4,22 @@ import PackageDescription
 let package = Package(
     name: "Macosplorer",
     platforms: [.macOS(.v14)],
-    products: [.executable(name: "Macosplorer", targets: ["Macosplorer"])],
+    products: [
+        .executable(name: "Macosplorer", targets: ["Macosplorer"]),
+        .executable(name: "MacosplorerAskPass", targets: ["MacosplorerAskPass"])
+    ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.18.0")
     ],
     targets: [
-        .target(name: "FileCore"),
+        .systemLibrary(name: "CLibArchive"),
+        .target(name: "FileCore", dependencies: ["CLibArchive"]),
         .executableTarget(
             name: "Macosplorer",
             dependencies: ["FileCore", .product(name: "SwiftTerm", package: "SwiftTerm")]
         ),
-        .testTarget(name: "FileCoreTests", dependencies: ["FileCore"])
+        .executableTarget(name: "MacosplorerAskPass", dependencies: ["FileCore"]),
+        .testTarget(name: "FileCoreTests", dependencies: ["FileCore"]),
+        .testTarget(name: "MacosplorerTests", dependencies: ["Macosplorer"])
     ]
 )

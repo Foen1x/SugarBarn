@@ -7,6 +7,8 @@ enum Startup: String, CaseIterable, Codable, Identifiable {
     var id: Self { self }
 }
 
+enum PreferencesSection { case general, remote }
+
 enum KeyPreset: String, CaseIterable, Codable, Identifiable {
     case mac = "Mac", windows = "Windows"
     var id: Self { self }
@@ -45,6 +47,8 @@ struct Preferences: Codable {
     var startupFolder: LocationReference?
     var keys: KeyPreset = .mac
     var terminalShortcut: TerminalShortcut = .grave
+    var actionSearchShortcut: ActionSearchShortcut?
+    var externalDiffTool: URL?
     var hidden = false
     var extensions = true
     var checkboxes = false
@@ -53,6 +57,8 @@ struct Preferences: Codable {
 struct WorkspaceSnapshot: Codable {
     var tabs: [TabSnapshot]
     var active: Int
+    var namedID: UUID?
+    var moduleLayout: WorkspaceModuleLayout? = nil
 }
 
 struct TabSnapshot: Codable {
@@ -60,6 +66,36 @@ struct TabSnapshot: Codable {
     var right: LocationReference?
     var split: Bool
     var onRight: Bool
+    var leftView: PaneViewSnapshot?
+    var rightView: PaneViewSnapshot?
+    var leftLibrary: UUID?
+    var rightLibrary: UUID?
+    var leftRemote: RemoteLocation? = nil
+    var rightRemote: RemoteLocation? = nil
+}
+
+struct PaneViewSnapshot: Codable {
+    var mode: PaneViewMode
+    var sort: DirectorySort
+    var ascending: Bool
+    var grouping: FileGrouping
+    var visibleColumns: Set<DetailColumn>
+    var widths: [DetailColumn: CGFloat]
+}
+
+struct NamedWorkspace: Identifiable, Codable {
+    let id: UUID
+    var name: String
+    var snapshot: WorkspaceSnapshot
+    var menuOverrides: [MenuObject: [MenuPlacement]]?
+    var toolbarOverride: ToolbarLayout?
+}
+
+struct SmartFolder: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var root: LocationReference
+    var criteria: AdvancedSearch
 }
 
 @MainActor
@@ -73,7 +109,36 @@ final class Library {
     var favorites: [LocationReference] = [] { didSet { save(favorites, "favorites") } }
     var recent: [LocationReference] = [] { didSet { save(recent, "recent") } }
     var knownVolumes: [LocationReference] = [] { didSet { save(knownVolumes, "volumes") } }
+    var networkVolumes: [LocationReference] = [] { didSet { save(networkVolumes, "networkVolumes") } }
+    var interruptedNetworkMounts: Set<String> = []
+    var resourceLibraries: [ResourceLibrary] = [] { didSet { save(resourceLibraries, "resourceLibraries") } }
+    var cloudLocations: [LocationReference] = []
+    var smartFolders: [SmartFolder] = [] { didSet { save(smartFolders, "smartFolders") } }
     var workspace: WorkspaceSnapshot? { didSet { save(workspace, "workspace") } }
+    var toolbarLayout: ToolbarLayout? { didSet { save(toolbarLayout, "toolbarLayout") } }
+    var menuLayouts: [MenuObject: [MenuPlacement]] = [:] { didSet { save(menuLayouts, "contextMenuLayouts") } }
+    var archivePresets: [ArchivePreset] = [] { didSet { save(archivePresets, "archivePresets") } }
+    var sshConnections: [SSHConnection] = [] {
+        didSet {
+            save(sshConnections, "sshConnections")
+            RemoteSessions.shared.connectionsChanged(from: oldValue, to: sshConnections)
+        }
+    }
+    var remoteActions: [RemoteAction] = [] { didSet { save(remoteActions, "remoteActions") } }
+    var remoteMappings: [RemoteMapping] = [] {
+        didSet {
+            save(remoteMappings, "remoteMappings")
+            RemoteSessions.shared.mappingsChanged(from: oldValue, to: remoteMappings)
+            let removed = Set(oldValue.map(\.id)).subtracting(remoteMappings.map(\.id))
+            if !removed.isEmpty { RemoteMounts.shared.forgetMounts(removed) }
+        }
+    }
+    var preferencesSection = PreferencesSection.general
+    var editingRemoteMaps = false
+    var selectedRemoteMapID: UUID?
+    var selectedSSHConnectionID: UUID?
+    var newRemoteMapRequest = 0
+    var namedWorkspaces: [NamedWorkspace] = [] { didSet { save(namedWorkspaces, "namedWorkspaces") } }
     var volumeRevision = 0
     @ObservationIgnored private var volumeObservers: [NSObjectProtocol] = []
 
@@ -83,13 +148,29 @@ final class Library {
         favorites = load("favorites") ?? []
         recent = load("recent") ?? []
         knownVolumes = load("volumes") ?? []
+        networkVolumes = load("networkVolumes") ?? []
+        resourceLibraries = load("resourceLibraries") ?? []
+        smartFolders = load("smartFolders") ?? []
         workspace = load("workspace")
+        namedWorkspaces = load("namedWorkspaces") ?? []
+        archivePresets = load("archivePresets") ?? []
+        sshConnections = load("sshConnections") ?? []
+        remoteActions = load("remoteActions") ?? []
+        remoteMappings = load("remoteMappings") ?? []
+        menuLayouts = load("contextMenuLayouts") ?? [:]
+        toolbarLayout = load("toolbarLayout")
         refreshVolumes()
         let center = NSWorkspace.shared.notificationCenter
         volumeObservers = [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
                            NSWorkspace.didRenameVolumeNotification].map { name in
-            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refreshVolumes() }
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
+                let path = (event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+                Task { @MainActor in
+                    if let path, name != NSWorkspace.didRenameVolumeNotification {
+                        self?.interruptedNetworkMounts.remove(path)
+                    }
+                    self?.refreshVolumes()
+                }
             }
         }
     }
@@ -104,6 +185,20 @@ final class Library {
     func pin(_ url: URL) {
         guard !pins.contains(where: { $0.url.path == url.path }) else { return }
         pins.append(LocationReference(url))
+    }
+
+    func saveSmartFolder(_ folder: SmartFolder, replacing original: SmartFolder?) throws {
+        if let original {
+            guard let index = smartFolders.firstIndex(where: { $0.id == original.id }) else {
+                throw FileProblem("智能文件夹已在另一窗口移除。")
+            }
+            guard smartFolders[index] == original else {
+                throw FileProblem("智能文件夹已在另一窗口更新，请重新打开编辑。")
+            }
+            smartFolders[index] = folder
+        } else {
+            smartFolders.append(folder)
+        }
     }
 
     func favorite(_ url: URL) {
@@ -133,6 +228,19 @@ final class Library {
             }) { next[index] = entry } else { next.append(entry) }
         }
         if next != knownVolumes { knownVolumes = next }
+        var network = networkVolumes
+        let mounted = SMBMount.mounted()
+        interruptedNetworkMounts.formIntersection(Set(mounted.map { $0.root.path }))
+        for mount in mounted {
+            let entry = LocationReference(mount.root)
+            if let index = network.firstIndex(where: { $0.id == entry.id }) {
+                network[index] = entry
+            } else {
+                network.append(entry)
+            }
+        }
+        if network != networkVolumes { networkVolumes = network }
+        cloudLocations = CloudLocations.enabled().map { LocationReference($0) }
         volumeRevision += 1
     }
 

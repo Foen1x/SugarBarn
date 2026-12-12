@@ -15,6 +15,9 @@ build_binary="$(swift build --show-bin-path)/$app_name"
 pkill -x "$app_name" >/dev/null 2>&1 || true
 mkdir -p "$contents/MacOS"
 cp "$build_binary" "$binary"
+mkdir -p "$contents/Helpers"
+cp "$(dirname "$build_binary")/MacosplorerAskPass" "$contents/Helpers/MacosplorerAskPass"
+/usr/bin/codesign --force --sign - "$contents/Helpers/MacosplorerAskPass"
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

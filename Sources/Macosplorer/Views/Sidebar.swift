@@ -5,6 +5,7 @@ import SwiftUI
 struct Sidebar: View {
     let browser: Browser
     @FocusState private var navigationFocused: Bool
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         let _ = browser.library.volumeRevision
@@ -14,17 +15,29 @@ struct Sidebar: View {
                 section("快速访问")
                 ForEach(browser.library.standardDirectories, id: \.0) { title, url, icon in
                     row(title, icon: icon, selected: browser.pane.directory?.path == url.path) { browser.go(url) }
-                        .modifier(SidebarDirectoryMenu(browser: browser, url: url))
+                        .modifier(DirectoryNodeMenu(browser: browser, url: url))
                 }
                 ForEach(browser.library.pins) { pin in
                     locationRow(pin, icon: "pin")
-                        .contextMenu {
-                            if let url = pin.availableURL { directoryActions(url) }
-                            Button("上移") { movePin(pin, by: -1) }.disabled(!canMovePin(pin, by: -1))
-                            Button("下移") { movePin(pin, by: 1) }.disabled(!canMovePin(pin, by: 1))
-                            Button("取消固定") { browser.library.pins.removeAll { $0.id == pin.id } }
-                        }
+                        .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.pinMenu(pin)) }
+                        .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.pinMenu(pin)) })
                 }
+                if !browser.library.smartFolders.isEmpty {
+                    section("智能文件夹")
+                    ForEach(browser.library.smartFolders) { folder in
+                        row(folder.name, icon: "folder.badge.gearshape", selected: browser.pane.smartFolderID == folder.id,
+                            detail: folder.root.availableURL == nil ? "离线 · \(folder.root.name)" : nil) {
+                            browser.openSmartFolder(folder)
+                        }
+                        .help(folder.root.url.path)
+                        .contextMenu {
+                            Button("编辑搜索条件…") { browser.editAdvancedSearch(folder) }
+                            Button("移除智能文件夹") { browser.library.smartFolders.removeAll { $0.id == folder.id } }
+                        }
+                    }
+                }
+                resourceLibraries
+                remoteLocations
                 section("目录树")
                 TreeBranch(url: FileManager.default.homeDirectoryForCurrentUser, treeRoot: true, browser: browser)
                 ForEach(browser.library.knownVolumes) { volume in
@@ -32,20 +45,12 @@ struct Sidebar: View {
                         TreeBranch(url: root, title: volume.volume?.name ?? volume.name, browser: browser)
                     }
                 }
+                systemLocations
                 section("位置")
                 ForEach(browser.library.knownVolumes) { volume in
                     locationRow(volume, title: volume.volume?.name ?? volume.name, icon: "externaldrive")
-                        .contextMenu {
-                            if let url = volume.availableURL {
-                                directoryActions(url)
-                                if url.path != "/" {
-                                    let reference = FileReference(url, follow: true)
-                                    Button("推出") { eject(reference) }
-                                }
-                            } else {
-                                Button("检查连接") { browser.openLocation(volume) }
-                            }
-                        }
+                        .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.volumeMenu(volume)) }
+                        .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.volumeMenu(volume)) })
                 }
             }
             .padding(10)
@@ -54,6 +59,114 @@ struct Sidebar: View {
         .background(.regularMaterial)
         .accessibilityLabel("文件导航")
         .onChange(of: browser.sidebarFocus) { _, _ in navigationFocused = true }
+    }
+
+    @ViewBuilder
+    private var remoteLocations: some View {
+        HStack {
+            section("远程位置")
+            Spacer()
+            Button("远程连接设置", systemImage: "plus") { editRemote(nil) }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).padding(.top, 9)
+        }
+        ForEach(browser.library.remoteMappings) { mapping in
+            let state = RemoteSessions.shared.status[mapping.id] ?? .idle
+            let mounts = RemoteMounts.shared
+            let mountStatus = mounts.status[mapping.id] == nil ? nil : mounts.displayStatus(for: mapping).label
+            let connection = mounts.releasing.contains(mapping.id) ? "正在断开或推出" : mapping.enabled ? state.label : "已停用"
+            let detail = [connection, mapping.readOnly ? "只读" : nil, mountStatus].compactMap { $0 }.joined(separator: " · ")
+            row(mapping.name, icon: "network", selected: browser.pane.remoteLocation?.mappingID == mapping.id, detail: detail) {
+                browser.openRemoteMapping(mapping)
+            }
+            .help(mapping.remoteRoot.absolute)
+            .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: remoteMenu(mapping, state: state)) }
+            .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: remoteMenu(mapping, state: state)) })
+        }
+    }
+
+    private func remoteMenu(_ mapping: RemoteMapping, state: RemoteSessions.Status) -> MenuParts {
+        var access = MenuParts(primary: [
+            FileCommand(title: state.online ? "断开连接" : "连接", icon: "network", key: state.online ? "disconnect" : "connect",
+                        reason: mapping.enabled ? nil : "映射已停用") {
+                if state.online { browser.requestRemoteDisconnect(mapping) }
+                else { RemoteSessions.shared.prepare(mapping, reason: .explicit); browser.openRemoteMapping(mapping) }
+            },
+            FileCommand(title: "在新标签打开", icon: "plus.square", key: "newTab") { browser.openRemoteMapping(mapping, inNewTab: true) },
+            FileCommand(title: "编辑映射…", icon: "pencil", key: "editMapping") { editRemote(mapping.id) },
+            FileCommand(title: mapping.enabled ? "停用映射" : "启用映射", icon: "power", key: "disableMapping") {
+                let change = {
+                    if let index = browser.library.remoteMappings.firstIndex(of: mapping) {
+                        browser.library.remoteMappings[index].enabled = !mapping.enabled
+                    }
+                }
+                if mapping.enabled { RemoteMounts.shared.release(mapping, then: change) } else { change() }
+            }
+        ])
+        if browser.library.sshConnections.first(where: { $0.id == mapping.connectionID })?.permitsLegacySCP == true {
+            access.more.append(FileCommand(title: "旧 SCP 传输已知路径…", icon: "arrow.left.arrow.right", key: "legacySCP") {
+                browser.legacySCPRequest = mapping
+            })
+        }
+        if mapping.mount != nil {
+            let mounts = RemoteMounts.shared
+            if mounts.verifiedLocation(mapping) != nil {
+                access.more.append(FileCommand(title: "在访达中打开", icon: "finder", key: "openMount") { mounts.openInFinder(mapping) })
+                access.more.append(FileCommand(title: "在本机终端打开卷", icon: "terminal", key: "mountTerminal") {
+                    mounts.withLocation(mapping) { browser.systemTerminalCommand($0).perform() }
+                })
+                access.more.append(FileCommand(title: "复制本机卷路径", icon: "link", key: "mountPath") {
+                    mounts.withLocation(mapping) { browser.copyPaths([$0]) }
+                })
+            }
+            if mounts.canEject(mapping) {
+                access.last.append(FileCommand(title: "推出", icon: "eject", key: "eject") { mounts.release(mapping) })
+            } else if mounts.verifiedLocation(mapping) == nil {
+                access.more.append(FileCommand(title: "挂载系统卷", icon: "externaldrive", key: "mount",
+                    reason: mounts.mountIssue(mapping)) { mounts.mount(mapping) })
+            }
+        }
+        return access
+    }
+
+    private func editRemote(_ id: UUID?) {
+        browser.library.preferencesSection = .remote
+        browser.library.editingRemoteMaps = true
+        browser.library.selectedRemoteMapID = id
+        if id == nil { browser.library.newRemoteMapRequest += 1 }
+        openSettings()
+    }
+
+    @ViewBuilder
+    private var resourceLibraries: some View {
+        section("项目资料库")
+        ForEach(browser.library.resourceLibraries) { library in
+            row(library.name, icon: "books.vertical", selected: browser.pane.resourceLibraryID == library.id) {
+                browser.openResourceLibrary(library)
+            }
+            .contextMenu { ConfiguredMenuActions(browser: browser, object: .resourceLibrary, defaults: browser.resourceLibraryMenu(library)) }
+            .modifier(KeyboardContextMenu { browser.configuredMenu(.resourceLibrary, defaults: browser.resourceLibraryMenu(library)) })
+        }
+        row("新建资料库…", icon: "plus", selected: false) { browser.editResourceLibrary() }
+    }
+
+    @ViewBuilder
+    private var systemLocations: some View {
+        if !browser.library.networkVolumes.isEmpty {
+            section("网络卷")
+            ForEach(browser.library.networkVolumes) { volume in
+                locationRow(volume, title: volume.volume?.name ?? volume.name, icon: "network")
+                    .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.volumeMenu(volume, network: true)) }
+                    .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.volumeMenu(volume, network: true)) })
+            }
+        }
+        if !browser.library.cloudLocations.isEmpty {
+            section("云目录")
+            ForEach(browser.library.cloudLocations) { folder in
+                locationRow(folder, title: folder.url.path == CloudLocations.iCloudDrive.path ? "iCloud Drive" : folder.name,
+                            icon: "icloud")
+                    .modifier(DirectoryNodeMenu(browser: browser, url: folder.url))
+            }
+        }
     }
 
     private func section(_ title: String) -> some View {
@@ -88,33 +201,76 @@ struct Sidebar: View {
 
     private func locationRow(_ item: LocationReference, title: String? = nil, icon: String) -> some View {
         let url = item.availableURL
+        let readOnly = url.map { url in
+            if let mount = SMBMount.covering(url) { return mount.readOnly }
+            return (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true
+        } == true
+        let interrupted = item.volume?.smbURL != nil &&
+            item.volume.map { browser.library.interruptedNetworkMounts.contains($0.root.path) } == true
+        let detail = url == nil ? "离线" : [interrupted ? "连接中断" : nil, readOnly ? "只读" : nil].compactMap { $0 }.joined(separator: " · ")
         return row(title ?? item.name, icon: icon, selected: url?.path != nil && browser.pane.directory?.path == url?.path,
-                   detail: url == nil ? "\(item.volume?.name ?? item.name) · 离线" : nil) {
+                   detail: detail.isEmpty ? nil : detail) {
             browser.openLocation(item)
         }
         .help(item.url.path)
     }
 
-    @ViewBuilder
-    private func directoryActions(_ url: URL) -> some View {
-        SidebarDirectoryMenu(browser: browser, url: url).actions
+}
+
+extension Browser {
+    private func locationMenu(_ item: LocationReference) -> MenuParts {
+        guard let url = item.availableURL else {
+            return MenuParts(primary: [FileCommand(title: "检查连接", icon: "arrow.clockwise", key: "refresh") {
+                self.openLocation(item)
+            }])
+        }
+        return directoryNodeCommands(url, in: pane)
+    }
+
+    func pinMenu(_ pin: LocationReference) -> MenuParts {
+        var parts = locationMenu(pin)
+        parts.last = [
+            FileCommand(title: "上移", icon: "arrow.up", key: "up", reason: canMovePin(pin, by: -1) ? nil : "已在最前") { self.movePin(pin, by: -1) },
+            FileCommand(title: "下移", icon: "arrow.down", key: "down", reason: canMovePin(pin, by: 1) ? nil : "已在最后") { self.movePin(pin, by: 1) },
+            FileCommand(title: "取消固定", icon: "pin.slash", key: "unpin") { self.library.pins.removeAll { $0.id == pin.id } }
+        ]
+        return parts
+    }
+
+    func volumeMenu(_ volume: LocationReference, network: Bool = false) -> MenuParts {
+        var parts = locationMenu(volume)
+        if let url = volume.availableURL, url.path != "/" {
+            let reference = FileReference(url, follow: true)
+            parts.last.append(FileCommand(title: "推出", icon: "eject", key: "eject") { self.eject(reference) })
+        }
+        if network {
+            if let server = volume.volume?.smbURL {
+                parts.primary.append(FileCommand(title: "在系统中连接", icon: "network", key: "reconnect") { NSWorkspace.shared.open(server) })
+            }
+            if volume.availableURL == nil {
+                parts.last.append(FileCommand(title: "移除离线入口", icon: "minus.circle", key: "removeOffline") {
+                    self.library.networkVolumes.removeAll { $0.id == volume.id }
+                })
+            }
+        }
+        return parts
     }
 
     private func canMovePin(_ pin: LocationReference, by delta: Int) -> Bool {
-        guard let index = browser.library.pins.firstIndex(where: { $0.id == pin.id }) else { return false }
-        return browser.library.pins.indices.contains(index + delta)
+        guard let index = self.library.pins.firstIndex(where: { $0.id == pin.id }) else { return false }
+        return self.library.pins.indices.contains(index + delta)
     }
 
     private func movePin(_ pin: LocationReference, by delta: Int) {
-        guard canMovePin(pin, by: delta), let index = browser.library.pins.firstIndex(where: { $0.id == pin.id }) else { return }
-        browser.library.pins.swapAt(index, index + delta)
+        guard canMovePin(pin, by: delta), let index = self.library.pins.firstIndex(where: { $0.id == pin.id }) else { return }
+        self.library.pins.swapAt(index, index + delta)
     }
 
     private func eject(_ reference: FileReference) {
         do {
             let url = try reference.resolve()
             let volume = try VolumeReference(url)
-            let jobs = browser.operations.activeTransfers(on: volume)
+            let jobs = self.operations.activeTransfers(on: volume)
             if !jobs.isEmpty {
                 let list = jobs.map { "\($0.kind.title) \($0.items.count) 项 → \($0.target.name)" }.joined(separator: "\n")
                 showError("「\(volume.name)」仍有传输任务", "\(list)\n\n请等待任务结束，或在任务中心取消后再推出。")
@@ -125,34 +281,27 @@ struct Sidebar: View {
     }
 }
 
-private struct SidebarDirectoryMenu: ViewModifier {
+struct DirectoryNodeMenu: ViewModifier {
     let browser: Browser
     let url: URL
+    var pane: Pane?
 
-    private var commands: [FileCommand] {
-        browser.directoryCommands(url, at: browser.pane)
+    private var parts: MenuParts {
+        browser.directoryNodeCommands(url, in: pane ?? browser.pane)
     }
 
-    @ViewBuilder var actions: some View {
-        let reference = FileReference(url, follow: true)
-        ForEach(commands, id: \.title) { command in
-            Button(command.menuTitle, action: command.validating([reference]).perform).disabled(!command.enabled)
-        }
-        Menu("更多") {
-            ForEach(browser.directoryDetails(url), id: \.title) { command in
-                Button(command.menuTitle, action: command.validating([reference]).perform).disabled(!command.enabled)
-            }
-        }
+    var actions: some View {
+        ConfiguredMenuActions(browser: browser, object: .directory, defaults: parts)
     }
 
     func body(content: Content) -> some View {
         content.contextMenu { actions }
             .modifier(KeyboardContextMenu {
-                let reference = FileReference(url, follow: true)
-                return commandMenu(commands.map { $0.validating([reference]) },
-                                   more: browser.directoryDetails(url).map { $0.validating([reference]) })
+                if let pane { browser.activate(pane) }
+                return browser.configuredMenu(.directory, defaults: parts)
             })
     }
+
 }
 
 private struct TreeBranch: View {
@@ -183,7 +332,7 @@ private struct TreeBranch: View {
             .buttonStyle(.plain)
             .focusable()
             .help(url.path)
-            .modifier(SidebarDirectoryMenu(browser: browser, url: url))
+            .modifier(DirectoryNodeMenu(browser: browser, url: url))
         }
         .padding(.vertical, 3).padding(.leading, 4)
         .onChange(of: expanded) { _, value in

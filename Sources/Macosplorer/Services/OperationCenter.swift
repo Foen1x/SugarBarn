@@ -4,11 +4,39 @@ import Observation
 
 enum FileWorker {
     private static let queue = DispatchQueue(label: "com.macosplorer.file-operations", qos: .userInitiated)
+    private static let transferQueue = DispatchQueue(label: "com.macosplorer.file-transfers", qos: .userInitiated)
 
-    static func run<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+    static func run<T: Sendable>(pausable: Bool = false, _ operation: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try operation() }) }
+            (pausable ? transferQueue : queue).async { continuation.resume(with: Result { try operation() }) }
         }
+    }
+}
+
+private final class CopyPauseGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var paused = false
+
+    func setPaused(_ value: Bool) {
+        condition.lock()
+        paused = value
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func wake() {
+        condition.lock()
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func wait(cancel: CancellationFlag, atBoundary: (Bool) -> Void) {
+        condition.lock()
+        defer { condition.unlock() }
+        guard paused, !cancel.isCancelled else { return }
+        atBoundary(true)
+        while paused && !cancel.isCancelled { condition.wait() }
+        atBoundary(false)
     }
 }
 
@@ -25,9 +53,12 @@ struct TransferItem: Identifiable {
     }
 
     let id = UUID()
-    let reference: FileReference
+    var reference: FileReference
     var stackID: UUID?
-    var source: LocationReference { reference.location }
+    var comparisonPath: String?
+    var archiveSource: LocationReference?
+    var source: LocationReference { archiveSource ?? reference.location }
+    var displayName: String { archiveSource == nil ? source.name : reference.location.name }
     var state = State.waiting
     var message: String?
     var destination: URL?
@@ -39,11 +70,18 @@ final class TransferJob: Identifiable {
     let id = UUID()
     let kind: TransferKind
     let targetReference: FileReference
+    let update: DirectoryUpdatePlan?
+    var archive: ArchiveTask?
+    @ObservationIgnored var archiveIdentity: FileIdentity?
+    let archiveTitle: String?
+    @ObservationIgnored var staging: ArchiveStaging?
+    var title: String { archiveTitle ?? (update == nil ? kind.title : "单向更新") }
     var target: LocationReference { targetReference.location }
     var items: [TransferItem]
     var running = false
     var scheduled = true
     var cancelled = false
+    var discarded = false
     var bytes: Int64 = 0
     var itemSize: Int64 = 0
     var currentItem: UUID?
@@ -52,15 +90,21 @@ final class TransferJob: Identifiable {
     var skipped: Int { items.filter { $0.state == .skipped }.count }
     var failed: Int { items.filter { $0.state == .failed }.count }
     var waiting: Int { items.filter { $0.state == .waiting }.count }
-    var eligibleForRetry: Bool { !running && !scheduled && items.contains { $0.state == .failed || $0.state == .waiting } }
+    var canDiscardPreparation: Bool { !running && !scheduled && !discarded && archiveTitle != nil && (staging != nil || archive != nil) }
+    var needsArchivePreparation: Bool { archive != nil && staging == nil }
+    var eligibleForRetry: Bool { !discarded && !running && !scheduled && items.contains { $0.state == .failed || $0.state == .waiting } }
     var summary: String {
         "\(completed) 完成 · \(skipped) 跳过 · \(failed) 失败 · \(waiting) 未处理"
     }
 
-    init(kind: TransferKind, target: URL, items: [TransferItem]) {
+    init(kind: TransferKind, target: FileReference, items: [TransferItem], update: DirectoryUpdatePlan? = nil,
+         archive: ArchiveTask? = nil) {
         self.kind = kind
-        targetReference = FileReference(target, follow: true)
+        targetReference = target
         self.items = items
+        self.update = update
+        self.archive = archive
+        archiveTitle = archive?.title
     }
 }
 
@@ -70,6 +114,7 @@ struct OperationNotice {
 }
 
 struct UndoAction {
+    let id = UUID()
     let title: String
     var records: [UndoRecord]
 }
@@ -85,9 +130,26 @@ final class OperationCenter {
     var undoing = false
     var revision = 0
     var running: Bool { jobs.contains { $0.running || $0.scheduled } }
+    private(set) var pauseRequested = false
+    private let copyPauseGate = CopyPauseGate()
+    private(set) var atFileBoundary = false
+    @ObservationIgnored private var boundaryWaiter: CheckedContinuation<Void, Never>?
     private var processing = false
+    private let conflictChoice: ((TransferConflict) -> ConflictChoice)?
 
-    private init() {}
+    var orderedJobs: [TransferJob] {
+        jobs.filter(\.running) + jobs.reversed().filter(\.scheduled) + jobs.filter { !$0.running && !$0.scheduled }
+    }
+
+    var queueStatus: String {
+        if pauseRequested { return processing && !atFileBoundary ? "当前文件结束后暂停" : "队列已暂停" }
+        let count = jobs.filter(\.scheduled).count
+        return count == 0 ? "传输队列" : "\(count) 个批次等待执行"
+    }
+
+    init(conflictChoice: ((TransferConflict) -> ConflictChoice)? = nil) {
+        self.conflictChoice = conflictChoice
+    }
 
     func activeTransfers(on volume: VolumeReference) -> [TransferJob] {
         func matches(_ other: VolumeReference?) -> Bool {
@@ -96,8 +158,34 @@ final class OperationCenter {
         }
         return jobs.filter { job in
             (job.running || job.scheduled) && (matches(job.target.volume) ||
+                job.archive?.sources.contains { matches($0.location.volume) } == true ||
                 job.items.contains { ($0.state == .waiting || $0.state == .copying) && matches($0.source.volume) })
         }
+    }
+
+    func activeTransfers(at root: URL) -> [TransferJob] {
+        jobs.filter { job in
+            (job.running || job.scheduled) && locations(for: job).contains { url in
+                RemoteMounts.contains(url, in: root)
+            }
+        }
+    }
+
+    private func locations(for job: TransferJob) -> [URL] {
+        [job.target.url] + (job.archive?.sources.map(\.location.url) ?? []) +
+        job.items.filter { $0.state == .waiting || $0.state == .copying || $0.state == .failed }.map(\.source.url)
+    }
+
+    private func accepts(_ job: TransferJob) -> Bool {
+        guard !locations(for: job).contains(where: RemoteMounts.shared.isReleasing) else {
+            showError("系统卷正在推出", "请重新连接或选择其他目录。")
+            return false
+        }
+        if RemoteMounts.shared.isUnverifiedMountDestination(job.target.url) {
+            showError("目标系统卷不可用", "请重新挂载或选择其他目录。")
+            return false
+        }
+        return true
     }
 
     func addToStack(_ urls: [URL]) {
@@ -120,8 +208,33 @@ final class OperationCenter {
     }
 
     func enqueue(_ items: [TransferItem], target: URL, kind: TransferKind) {
+        enqueue(items, target: FileReference(target, follow: true), kind: kind)
+    }
+
+    func enqueue(_ items: [TransferItem], target: FileReference, kind: TransferKind) {
         guard !items.isEmpty else { return }
         let job = TransferJob(kind: kind, target: target, items: items)
+        schedule(job)
+    }
+
+    func enqueue(_ plan: DirectoryUpdatePlan) {
+        guard !plan.paths.isEmpty else { return }
+        let source = plan.source.location.availableURL ?? plan.source.location.url
+        let items = plan.paths.map { path in
+            TransferItem(reference: FileReference(source.appendingPathComponent(path)), comparisonPath: path)
+        }
+        let job = TransferJob(kind: .copy, target: plan.target, items: items, update: plan)
+        schedule(job)
+    }
+
+    func enqueue(_ archive: ArchiveTask, target: FileReference) {
+        guard let first = archive.sources.first else { return }
+        let job = TransferJob(kind: .copy, target: target, items: [TransferItem(reference: first)], archive: archive)
+        schedule(job)
+    }
+
+    private func schedule(_ job: TransferJob) {
+        guard accepts(job) else { return }
         jobs.insert(job, at: 0)
         startNext()
     }
@@ -129,11 +242,50 @@ final class OperationCenter {
     func cancel(_ job: TransferJob) {
         job.flag.cancel()
         job.cancelled = true
-        if !job.running { job.scheduled = false }
+        if job.running {
+            copyPauseGate.wake()
+            releaseBoundary()
+        } else {
+            job.scheduled = false
+            job.staging = nil
+            markCancelledItems(job)
+        }
+    }
+
+    func discardPreparation(_ job: TransferJob) {
+        guard job.canDiscardPreparation else { return }
+        job.discarded = true
+        job.archive = nil
+        job.staging = nil
+    }
+
+    func setPaused(_ paused: Bool) {
+        pauseRequested = paused
+        copyPauseGate.setPaused(paused)
+        if !paused {
+            releaseBoundary()
+            startNext()
+        }
+    }
+
+    func canReorder(_ job: TransferJob, offset: Int) -> Bool {
+        pendingSwap(job, offset: offset) != nil
+    }
+
+    func reorder(_ job: TransferJob, offset: Int) {
+        if let (from, to) = pendingSwap(job, offset: offset) { jobs.swapAt(from, to) }
+    }
+
+    private func pendingSwap(_ job: TransferJob, offset: Int) -> (Int, Int)? {
+        let pending = jobs.indices.reversed().filter { jobs[$0].scheduled }
+        guard let from = pending.firstIndex(where: { jobs[$0].id == job.id }), pending.indices.contains(from + offset) else {
+            return nil
+        }
+        return (pending[from], pending[from + offset])
     }
 
     func retry(_ job: TransferJob) {
-        guard job.eligibleForRetry else { return }
+        guard job.eligibleForRetry, accepts(job) else { return }
         for index in job.items.indices where job.items[index].state == .failed || job.items[index].state == .waiting {
             job.items[index].state = .waiting
             job.items[index].message = nil
@@ -141,28 +293,55 @@ final class OperationCenter {
         job.flag = CancellationFlag()
         job.cancelled = false
         job.scheduled = true
+        jobs.removeAll { $0.id == job.id }
+        jobs.insert(job, at: 0)
         startNext()
     }
 
+    func retryArchive(_ job: TransferJob, password: String) {
+        guard job.eligibleForRetry, job.needsArchivePreparation, let archive = job.archive, archive.acceptsPassword else { return }
+        job.archive = ArchiveTask(work: archive.work, sources: archive.sources, password: password)
+        retry(job)
+    }
+
     private func startNext() {
-        guard !processing, let job = jobs.last(where: \.scheduled) else { return }
+        guard !processing, !undoing, !pauseRequested, let job = jobs.last(where: \.scheduled) else { return }
         processing = true
         job.scheduled = false
         job.running = true
         Task {
             await run(job)
+            atFileBoundary = false
             job.running = false
             processing = false
             startNext()
         }
     }
 
+    private func waitAtBoundary(_ job: TransferJob) async {
+        while pauseRequested && !job.flag.isCancelled {
+            atFileBoundary = true
+            await withCheckedContinuation { boundaryWaiter = $0 }
+        }
+        atFileBoundary = false
+    }
+
+    private func releaseBoundary() {
+        let waiter = boundaryWaiter
+        boundaryWaiter = nil
+        waiter?.resume()
+    }
+
     private func run(_ job: TransferJob) async {
+        if job.needsArchivePreparation, let archive = job.archive, !(await prepare(archive, for: job)) { return }
         var addedUndo: [UndoRecord] = []
         var attemptCompleted = 0
         for index in job.items.indices where job.items[index].state == .waiting {
+            job.currentItem = nil
+            await waitAtBoundary(job)
             if job.flag.isCancelled { break }
-            guard let target = job.target.availableURL,
+            guard !RemoteMounts.shared.isUnverifiedMountDestination(job.target.url),
+                  let target = job.target.availableURL,
                   let originalVolume = job.target.volume,
                   let volume = try? VolumeReference(target),
                   volume.uuid == originalVolume.uuid else {
@@ -185,23 +364,41 @@ final class OperationCenter {
                 let kind = job.kind
                 let flag = job.flag
                 let targetReference = job.targetReference
+                let plan = job.update
+                let pauseGate = copyPauseGate
+                let isDirectory = try FileIdentity(source).directory
                 transferItem: while true {
+                    guard !RemoteMounts.shared.isUnverifiedMountDestination(target) else {
+                        throw FileProblem("目标系统卷不可用，请重新挂载或选择其他目录。")
+                    }
                     let currentChoice = choice
                     let currentIdentity = expected
-                    let outcome = try await FileWorker.run {
+                    let outcome = try await FileWorker.run(pausable: isDirectory) {
+                        let progress: (Int64) -> Void = { bytes in
+                            Task { @MainActor in
+                                if job.currentItem == item.id { job.bytes = bytes }
+                            }
+                        }
+                        if let plan, let path = item.comparisonPath {
+                            return try plan.apply(path: path, cancel: flag, onProgress: progress)
+                        }
                         try targetReference.verify(target)
                         try item.reference.verify(source)
                         return try FileOperations.transfer(source, to: target, kind: kind, targetVolume: volume,
-                            cancel: flag, choice: currentChoice, expectedTarget: currentIdentity) { bytes in
-                                Task { @MainActor in
-                                    if job.currentItem == item.id { job.bytes = bytes }
+                            cancel: flag, choice: currentChoice, expectedTarget: currentIdentity,
+                            onFileBoundary: {
+                                guard isDirectory else { return }
+                                pauseGate.wait(cancel: flag) { waiting in
+                                    Task { @MainActor in
+                                        if job.currentItem == item.id { self.atFileBoundary = waiting && self.pauseRequested && !flag.isCancelled }
+                                    }
                                 }
-                            }
+                            }, onProgress: progress)
                     }
                     switch outcome {
                     case .conflict(let conflict):
                         try flag.check()
-                        choice = resolve(conflict)
+                        choice = conflictChoice?(conflict) ?? resolve(conflict)
                         expected = conflict.targetIdentity
                         if choice == .cancel { flag.cancel(); throw CancellationError() }
                     case .skipped:
@@ -229,20 +426,110 @@ final class OperationCenter {
             }
             updateStack(job, index: index)
         }
-        if job.cancelled {
-            for index in job.items.indices where job.items[index].state == .waiting && job.items[index].message == nil {
-                job.items[index].message = "任务已取消，可重试"
-                updateStack(job, index: index)
-            }
+        if job.flag.isCancelled {
+            job.cancelled = true
+            markCancelledItems(job)
+            job.staging = nil
         }
         if !addedUndo.isEmpty { undoAction = UndoAction(title: "撤销移动", records: addedUndo) }
         job.currentItem = nil
         let target = job.target.availableURL
-        if attemptCompleted > 0 && job.failed == 0 && job.skipped == 0 && job.waiting == 0
+        if job.waiting == 0 && job.failed == 0 {
+            job.staging = nil
+            job.archive = nil
+        }
+        if job.update != nil || job.archiveTitle != nil {
+            notice = OperationNotice(title: "\(job.title) · \(job.summary)", location: attemptCompleted > 0 ? target : nil)
+        } else if attemptCompleted > 0 && job.failed == 0 && job.skipped == 0 && job.waiting == 0
             && !job.items.contains(where: { $0.message != nil }) {
             notice = OperationNotice(title: "已将 \(attemptCompleted) 项\(job.kind == .copy ? "复制到" : "移至") \(job.target.name)", location: target)
         } else {
             notice = OperationNotice(title: "\(job.kind.title) · \(job.summary)", location: attemptCompleted > 0 ? target : nil)
+        }
+    }
+
+    private func prepare(_ archive: ArchiveTask, for job: TransferJob) async -> Bool {
+        await waitAtBoundary(job)
+        let flag = job.flag
+        guard let index = job.items.firstIndex(where: { $0.state == .waiting }),
+              let first = archive.sources.first else { return false }
+        let item = job.items[index]
+        let expected = job.archiveIdentity
+        let target = job.targetReference
+        let pauseGate = copyPauseGate
+        job.currentItem = item.id
+        job.bytes = 0
+        job.items[index].state = .copying
+        defer { job.currentItem = nil }
+        do {
+            guard !RemoteMounts.shared.isUnverifiedMountDestination(target.location.url) else {
+                throw FileProblem("归档目标系统卷不可用，请重新挂载或选择其他目录。")
+            }
+            let (prepared, identity) = try await FileWorker.run(pausable: true) {
+                try flag.check()
+                _ = try target.resolve()
+                let identity: FileIdentity?
+                if case .extract = archive.work {
+                    identity = try FileIdentity(first.resolve())
+                    if let expected, identity != expected {
+                        throw FileProblem("源归档已变更，请重新创建解压任务。")
+                    }
+                } else { identity = nil }
+                let staging = try archive.prepare(cancel: flag, onFileBoundary: {
+                    pauseGate.wait(cancel: flag) { waiting in
+                        Task { @MainActor in
+                            if job.currentItem == item.id { self.atFileBoundary = waiting && self.pauseRequested && !flag.isCancelled }
+                        }
+                    }
+                }) { bytes in
+                    Task { @MainActor in
+                        if job.currentItem == item.id { job.bytes = bytes }
+                    }
+                }
+                if let identity, try FileIdentity(first.resolve()) != identity {
+                    throw FileProblem("准备期间源归档已变更。")
+                }
+                return (staging, identity)
+            }
+            try flag.check()
+            job.staging = prepared
+            job.archiveIdentity = identity
+            if item.archiveSource == nil {
+                job.items = prepared.entries.map {
+                    TransferItem(reference: FileReference($0), archiveSource: item.source)
+                }
+            } else {
+                let entries = Dictionary(uniqueKeysWithValues: prepared.entries.map { ($0.lastPathComponent, $0) })
+                job.items[index].state = .waiting
+                for pending in job.items.indices where job.items[pending].state == .waiting {
+                    if let path = entries[job.items[pending].reference.location.url.lastPathComponent] {
+                        job.items[pending].reference = FileReference(path)
+                    } else {
+                        job.items[pending].state = .failed
+                        job.items[pending].message = "源归档缺少预览中的项目。"
+                    }
+                }
+            }
+            return true
+        } catch is CancellationError {
+            job.cancelled = true
+            job.items[index].state = .waiting
+            markCancelledItems(job)
+        } catch {
+            job.items[index].state = .waiting
+            for pending in job.items.indices where job.items[pending].state == .waiting {
+                job.items[pending].state = .failed
+                job.items[pending].message = error.localizedDescription
+            }
+        }
+        notice = OperationNotice(title: "\(job.title) · \(job.summary)")
+        return false
+    }
+
+    private func markCancelledItems(_ job: TransferJob) {
+        for index in job.items.indices where job.items[index].state == .waiting {
+            job.items[index].message = "任务已取消，可重试"
+            updateStack(job, index: index)
         }
     }
 
@@ -275,7 +562,15 @@ final class OperationCenter {
     }
 
     func recordUndo(_ record: UndoRecord, title: String) {
-        undoAction = UndoAction(title: title, records: [record])
+        recordUndo([record], title: title)
+    }
+
+    @discardableResult
+    func recordUndo(_ records: [UndoRecord], title: String) -> UUID? {
+        guard !records.isEmpty else { return nil }
+        let action = UndoAction(title: title, records: records)
+        undoAction = action
+        return action.id
     }
 
     func undo() {
@@ -297,8 +592,9 @@ final class OperationCenter {
                 }
             }
             action.records = Array(remaining.reversed())
-            undoAction = remaining.isEmpty ? nil : action
+            if undoAction?.id == action.id { undoAction = remaining.isEmpty ? nil : action }
             undoing = false
+            startNext()
             if !failures.isEmpty {
                 notice = OperationNotice(title: failures.joined(separator: " · "))
                 showError("部分项目无法撤销", failures.joined(separator: "\n"))

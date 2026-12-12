@@ -15,10 +15,10 @@ struct NavigationBar: View {
             historyButton("后退", icon: "chevron.left", entries: pane.historyBack)
             historyButton("前进", icon: "chevron.right", entries: pane.historyForward)
             Button("向上", systemImage: "arrow.up") { browser.goUp() }
-                .labelStyle(.iconOnly).disabled(pane.directory?.path == nil || pane.directory?.path == "/").help("打开上级目录")
+                .labelStyle(.iconOnly).disabled(!browser.canGoUp).help("打开上级目录")
             HStack(spacing: 5) {
                 if editingPath {
-                    AddressField(path: pane.directory?.path ?? pane.location?.url.path ?? "", request: addressRequest,
+                    AddressField(path: pane.remoteLocation?.path.absolute ?? pane.directory?.path ?? pane.location?.url.path ?? "", request: addressRequest,
                                  submit: { path in
                                      if browser.openAddress(path) { editingPath = false }
                                  }, dismiss: {
@@ -41,8 +41,10 @@ struct NavigationBar: View {
                         Button { pane.applySearch(pane.filter, scope: scope) } label: {
                             if pane.scope == scope { Label(scope.rawValue, systemImage: "checkmark") }
                             else { Text(scope.rawValue) }
-                        }
+                        }.disabled(pane.resourceLibraryID != nil && scope != .current)
                     }
+                    Divider()
+                    Button("高级搜索…") { browser.editAdvancedSearch() }.disabled(pane.resourceLibraryID != nil)
                 } label: {
                     Image(systemName: "magnifyingglass").accessibilityLabel("搜索范围")
                 }
@@ -57,7 +59,7 @@ struct NavigationBar: View {
                     Button("取消搜索", systemImage: "stop.circle") { pane.stopSearch() }
                         .labelStyle(.iconOnly).buttonStyle(.plain).help("取消搜索")
                 }
-                if !pane.filter.isEmpty {
+                if pane.hasSearch {
                     Button("清除搜索", systemImage: "xmark.circle.fill") { pane.applySearch(""); browser.focusOrReport(.files) }
                         .labelStyle(.iconOnly).buttonStyle(.plain).help("清除搜索")
                 }
@@ -65,7 +67,7 @@ struct NavigationBar: View {
             .padding(.horizontal, 7).frame(width: 235, height: 29)
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor).opacity(0.5)))
-            .disabled(pane.directory == nil)
+            .disabled(pane.directory == nil && pane.resourceLibraryID == nil)
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 11).padding(.vertical, 7)
@@ -83,16 +85,19 @@ struct NavigationBar: View {
         let path = pane.directory ?? pane.location?.url
         return ScrollView(.horizontal) {
             HStack(spacing: 4) {
-                if let path {
-                    ForEach(Array(ancestors(path).enumerated()), id: \.offset) { index, url in
+                if let remote = pane.remoteLocation {
+                    Label((pane.remoteMapping?.name ?? "远程位置") + " · " + remote.path.absolute, systemImage: "network")
+                        .help(remote.path.absolute)
+                } else if pane.resourceLibraryID != nil {
+                    Label(pane.title, systemImage: "books.vertical")
+                        .help(path.map { "默认存入 · " + $0.path } ?? "未指定默认存入目录")
+                } else if let path {
+                    ForEach(Array(browser.breadcrumbSegments(path).enumerated()), id: \.offset) { index, url in
                         if index > 0 { Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.secondary) }
                         Button(index == 0 ? "/" : url.lastPathComponent) { browser.go(url) }
                             .buttonStyle(.plain).help(url.path)
-                            .contextMenu {
-                                Button("复制此级路径") { browser.copyPaths([url]) }
-                                Button("在新标签打开") { browser.openTab(LocationReference(url)) }
-                                Button("在此处打开终端") { browser.showTerminal(at: url) }
-                            }
+                            .contextMenu { ConfiguredMenuActions(browser: browser, object: .breadcrumb, defaults: browser.breadcrumbMenu(url)) }
+                            .modifier(KeyboardContextMenu { browser.configuredMenu(.breadcrumb, defaults: browser.breadcrumbMenu(url)) })
                     }
                 } else { Text("主页").foregroundStyle(.secondary) }
             }
@@ -103,26 +108,37 @@ struct NavigationBar: View {
         .accessibilityLabel("路径")
     }
 
-    private func ancestors(_ url: URL) -> [URL] {
-        var segments = [URL(fileURLWithPath: "/", isDirectory: true)]
-        for component in url.pathComponents.dropFirst() {
-            if let last = segments.last { segments.append(last.appendingPathComponent(component, isDirectory: true)) }
-        }
-        return segments
-    }
-
     private func editAddress() {
         editingPath = true
         fieldFocus = nil
         addressRequest += 1
     }
 
-    private func historyButton(_ title: String, icon: String, entries: [(Int, LocationReference?)]) -> some View {
+    private func historyButton(_ title: String, icon: String, entries: [(Int, Pane.HistoryLocation)]) -> some View {
         HistoryButton(title: title, icon: icon, commands: entries.map { entry in
-            FileCommand(title: entry.1?.url.path ?? "主页", icon: entry.1 == nil ? "house" : "folder") {
+            FileCommand(title: entry.1.title, icon: entry.1.resourceLibraryID == nil ? "folder" : "books.vertical") {
                 browser.goHistory(entry.0)
             }
         }).frame(width: 25, height: 26)
+    }
+}
+
+extension Browser {
+    func breadcrumbMenu(_ url: URL) -> MenuParts {
+        let reference = FileReference(url, follow: true)
+        return MenuParts(primary: [
+            FileCommand(title: "复制此级路径", icon: "link", key: "path") { self.copyPaths([url]) },
+            FileCommand(title: "在新标签打开", icon: "plus.square", key: "newTab") { self.openTab(LocationReference(url)) },
+            self.terminalCommand(url)
+        ].map { $0.validating([reference]) })
+    }
+
+    func breadcrumbSegments(_ url: URL) -> [URL] {
+        var segments = [URL(fileURLWithPath: "/", isDirectory: true)]
+        for component in url.pathComponents.dropFirst() {
+            if let last = segments.last { segments.append(last.appendingPathComponent(component, isDirectory: true)) }
+        }
+        return segments
     }
 }
 
@@ -228,39 +244,59 @@ private struct AddressField: NSViewRepresentable {
 
 struct CommandBar: View {
     let browser: Browser
-    @State private var menuRevision = 0
     @State private var pasteboardChange = -1
-    @FocusState private var focusedTransfer: TransferKind?
+    @FocusState private var focused: UUID?
     private let pasteboardTimer = Timer.publish(every: 0.3, on: .main, in: .common).autoconnect()
 
     var body: some View {
+        let _ = pasteboardChange
+        let commands = browser.toolbarCommands()
+        let stored = browser.library.effectiveToolbar(workspaceID: browser.workspaceID)
+        let layout = ToolbarLayout(style: stored.style, items: stored.items.filter {
+            $0.kind != .command || ($0.key.flatMap { commands[$0] } != nil)
+        })
         GeometryReader { geometry in
-            let pane = browser.pane
-            let entries = pane.selected
-            let items = commands(pane, entries: entries)
-            let transfers = browser.tab.split ? [browser.transferCommand(.copy, pane: pane, entries: entries),
-                                                 browser.transferCommand(.move, pane: pane, entries: entries)] : []
-            let showTransfers = !transfers.isEmpty && geometry.size.width >= 635
-            let reserved: CGFloat = showTransfers ? 400 : 141
-            let count = max(2, min(items.count, Int((geometry.size.width - reserved) / 37)))
-            let overflow = (showTransfers ? [] : transfers) + Array(items.dropFirst(count))
+            let fitted = layout.fitted(to: geometry.size.width)
             HStack(spacing: 4) {
-                tool(browser.createCommand(pane.directory, folder: true))
-                commandPicker([browser.createCommand(pane.directory, folder: true), browser.createCommand(pane.directory, folder: false)],
-                              title: "新建选项", icon: "chevron.down", compact: true)
-                ForEach(Array(items.prefix(count).enumerated()), id: \.offset) { _, command in
-                    tool(command)
+                ForEach(fitted.visible) { item in
+                    switch item.kind {
+                    case .command:
+                        if let key = item.key, let command = commands[key] {
+                            if key == "folder", layout.items.contains(where: { $0.key == "text" }), let text = commands["text"] {
+                                HStack(spacing: 0) {
+                                    tool(item, command: command, layout: layout, width: layout.width(of: item) - 16)
+                                    picker([command, text], title: "新建选项", icon: "chevron.down")
+                                        .frame(width: 16)
+                                }
+                            } else {
+                                tool(item, command: command, layout: layout, width: layout.width(of: item))
+                            }
+                        }
+                    case .separator: Divider().frame(width: layout.width(of: item, compressed: fitted.compressed), height: 17)
+                    case .flexibleSpace: Spacer(minLength: layout.width(of: item, compressed: fitted.compressed))
+                    }
                 }
-                if !overflow.isEmpty {
-                    commandPicker(overflow, title: "更多", icon: "ellipsis.circle")
+                if !fitted.overflow.isEmpty {
+                    Menu {
+                        ForEach(fitted.overflow) { item in
+                            if let key = item.key, let command = commands[key] {
+                                menuButton(command)
+                            } else if item.kind == .separator {
+                                Divider()
+                            }
+                        }
+                    } label: { Label("更多", systemImage: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .accessibilityLabel("更多")
                 }
                 Spacer(minLength: 0)
-                if showTransfers {
-                    transferButton(transfers[0], kind: .copy)
-                    transferButton(transfers[1], kind: .move)
-                }
+                Button("自定", systemImage: "slider.horizontal.3") { browser.showingToolbarEditor = true }
+                    .buttonStyle(.borderless).fixedSize().help("自定工具栏")
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .contextMenu { Button("自定工具栏…") { browser.showingToolbarEditor = true } }
         }
         .frame(height: 34)
         .padding(.horizontal, 9)
@@ -268,97 +304,50 @@ struct CommandBar: View {
             let change = NSPasteboard.general.changeCount
             if change != pasteboardChange {
                 pasteboardChange = change
-                menuRevision += 1
                 FileClipboard.shared.refresh()
             }
         }
     }
 
-    private func commands(_ pane: Pane, entries: [FileEntry]) -> [FileCommand] {
-        _ = menuRevision
-        _ = FileClipboard.shared.cutPaths
-        _ = FileClipboard.shared.revision
-        return [
-            browser.copyCommand(entries),
-            browser.copyCommand(entries, cut: true),
-            browser.pasteCommand(pane.directory),
-            browser.renameCommand(entries, pane: pane),
-            browser.previewCommand(entries),
-            browser.stackCommand(entries),
-            browser.trashCommand(entries),
-            FileCommand(title: browser.tab.split ? "关闭双窗格" : "打开双窗格", icon: "rectangle.split.2x1",
-                        hint: "⇧⌘D", selected: browser.tab.split) { browser.toggleSplit() },
-            FileCommand(title: pane.viewMode == .details ? "切换到图标视图" : "切换到详情列表",
-                        icon: pane.viewMode == .details ? "square.grid.2x2" : "list.bullet",
-                        reason: pane.isHome ? "当前为主页" : nil) {
-                pane.viewMode = pane.viewMode == .details ? .icons : .details
-                browser.focus(.files)
-            },
-            FileCommand(title: "刷新", icon: "arrow.clockwise", reason: pane.directory == nil ? "当前无可用目录" : nil) { pane.reload() },
-            FileCommand(title: browser.operations.undoAction?.title ?? "撤销", icon: "arrow.uturn.backward",
-                        reason: browser.operations.undoAction == nil || browser.operations.running ? "没有可用的撤销" : nil) { browser.operations.undo() },
-            browser.terminalCommand(pane.directory, targeted: false),
-            FileCommand(title: "显示暂存区", icon: "tray.full", selected: browser.bottom == .stack) { browser.toggleStack() },
-            FileCommand(title: "任务中心", icon: "list.bullet.rectangle") { browser.showingTasks = true },
-            FileCommand(title: "复制当前路径", icon: "link", reason: pane.directory == nil ? "当前无可用目录" : nil) {
-                if let url = pane.directory { browser.copyPaths([url]) }
-            }
-        ] + [browser.hiddenCommand()] + browser.sortCommands(pane) + browser.groupCommands(pane)
+    private func menuButton(_ command: FileCommand) -> some View {
+        Button(command.menuTitle, systemImage: command.selected ? "checkmark" : command.icon, action: command.perform)
+            .disabled(!command.enabled)
+            .help(command.detail ?? command.reason ?? "")
     }
 
-    private func commandPicker(_ commands: [FileCommand], title: String, icon: String, compact: Bool = false) -> some View {
+    private func picker(_ commands: [FileCommand], title: String, icon: String) -> some View {
         Menu {
-            ForEach(Array(commands.enumerated()), id: \.offset) { _, command in
-                Button(command.menuTitle, systemImage: command.selected ? "checkmark" : command.icon,
-                       action: command.perform)
-                    .disabled(!command.enabled)
-                    .help(command.detail ?? command.reason ?? "")
-            }
+            ForEach(Array(commands.enumerated()), id: \.offset) { _, command in menuButton(command) }
         } label: {
-            if compact { Image(systemName: icon).font(.system(size: 8)) }
-            else { Label(title, systemImage: icon) }
+            Image(systemName: icon).font(.system(size: 8))
         }
-        .menuIndicator(compact ? .hidden : .visible)
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .accessibilityLabel(title)
-        .help(title)
+        .menuIndicator(.hidden).menuStyle(.borderlessButton)
+        .accessibilityLabel(title).help(title)
     }
 
-    private func transferButton(_ command: FileCommand, kind: TransferKind) -> some View {
-        Button(action: command.perform) {
-            Label(command.title, systemImage: browser.tab.onRight ? "arrow.left" : "arrow.right")
-                .font(.caption).lineLimit(1).truncationMode(.middle)
+    private func tool(_ item: ToolbarItem, command: FileCommand, layout: ToolbarLayout, width: CGFloat) -> some View {
+        let description = [command.detail, command.reason, command.hint].compactMap { $0 }.joined(separator: "\n")
+        return Button(action: command.perform) {
+            HStack(spacing: 4) {
+                Image(systemName: item.transfer ? (browser.tab.onRight ? "arrow.left" : "arrow.right") : command.icon)
+                if layout.style == .labeled || item.transfer { Text(command.title).lineLimit(1).truncationMode(.middle) }
+            }
+            .font(.caption)
+            .frame(width: width, height: 27)
         }
         .buttonStyle(.borderless)
         .disabled(!command.enabled)
-        .focused($focusedTransfer, equals: kind)
-        .accessibilityHint([command.detail, command.reason, command.hint].compactMap { $0 }.joined(separator: "，"))
-        .help([command.detail, command.reason, command.hint].compactMap { $0 }.joined(separator: "\n"))
-        .frame(maxWidth: 155)
+        .focused($focused, equals: item.id)
+        .background(command.selected ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .accessibilityLabel(command.title)
+        .accessibilityAddTraits(command.selected ? .isSelected : [])
+        .accessibilityHint(description)
+        .help(description.isEmpty ? command.title : command.title + "\n" + description)
         .overlay(alignment: .bottom) {
-            if focusedTransfer == kind, let path = command.detail {
+            if item.transfer && focused == item.id, let path = command.detail {
                 Text(path).font(.caption).padding(5).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
                     .fixedSize().offset(y: 24).allowsHitTesting(false)
             }
         }
-    }
-
-    private func tool(_ command: FileCommand) -> some View {
-        let isAcross = command.title.hasPrefix("复制到") || command.title.hasPrefix("移动到")
-        return Button(action: command.perform) {
-            Image(systemName: command.icon)
-                .font(.system(size: 14)).frame(width: 33, height: 27)
-                .overlay(alignment: .bottomTrailing) {
-                    if isAcross { Image(systemName: browser.tab.onRight ? "arrow.left" : "arrow.right").font(.system(size: 7)).padding(2) }
-                }
-        }
-        .buttonStyle(.borderless)
-        .disabled(!command.enabled)
-        .background(command.selected ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 5))
-        .accessibilityLabel(command.title)
-        .accessibilityAddTraits(command.selected ? .isSelected : [])
-        .accessibilityHint(command.reason ?? command.hint)
-        .help(command.reason.map { "\(command.title) · \($0)" } ?? command.title)
     }
 }
