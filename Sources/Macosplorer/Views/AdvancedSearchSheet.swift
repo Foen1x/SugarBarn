@@ -34,6 +34,7 @@ extension Browser {
 struct AdvancedSearchSheet: View {
     let browser: Browser
     let request: AdvancedSearchRequest
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     @State private var criteria: AdvancedSearch
     @State private var folderName: String
@@ -99,10 +100,11 @@ struct AdvancedSearchSheet: View {
                 TextField("Finder 标签", text: $criteria.tag)
                 TextField("内容包含", text: $criteria.content)
                 Text(AdvancedSearch.contentDescription).font(.caption).foregroundStyle(.secondary)
-                Divider()
+                PreferencesSeparator()
                 TextField("智能文件夹名称", text: $folderName)
             }
             .formStyle(.columns)
+            .scrollContentBackground(theme == .standard ? .automatic : .hidden)
             if validated == nil {
                 Text("输入有效的大小和日期范围。").foregroundStyle(.red)
             }
@@ -117,6 +119,7 @@ struct AdvancedSearchSheet: View {
         }
         .padding(20)
         .frame(width: 630)
+        .background(theme.windowColor)
     }
 
     private func search(save: Bool) {

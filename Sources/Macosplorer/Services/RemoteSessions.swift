@@ -221,6 +221,13 @@ final class RemoteSessions {
         }
     }
 
+    func proxyChanged() {
+        let reconnecting = reconnect
+        connectionsChanged(from: Library.shared.sshConnections, to: [])
+        reconnect = reconnecting
+        for id in reconnecting { scheduleReconnect(id) }
+    }
+
     func connectionsChanged(from previous: [SSHConnection], to current: [SSHConnection]) {
         let changed = Set(previous.filter { !current.contains($0) }.map(\.id))
         guard !changed.isEmpty else { return }

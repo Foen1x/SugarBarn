@@ -1,16 +1,30 @@
 import AppKit
 import FileCore
 import SwiftUI
+import ServiceManagement
 
 @main
 struct MacosplorerApp: App {
+    @NSApplicationDelegateAdaptor(MacosplorerAppDelegate.self) private var appDelegate
+    @Bindable private var library = Library.shared
+
     var body: some Scene {
         WindowGroup("Macosplorer", id: "browser", for: UUID.self) { $movedTab in
             Workspace(movedTab: movedTab)
+                .appTheme(library.settings.selectedTheme)
         }
+            .windowStyle(.hiddenTitleBar)
             .defaultSize(width: 1140, height: 720)
             .commands { BrowserMenus() }
-        Settings { PreferencesView() }
+        Settings { PreferencesView().appTheme(library.settings.selectedTheme) }
+    }
+}
+
+@MainActor
+final class MacosplorerAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Library.shared.settings.selectedAppIcon.apply()
+        Library.shared.settings.selectedTheme.applyAppearance()
     }
 }
 
@@ -55,7 +69,7 @@ extension Browser {
     func acceptMovedTab(_ id: UUID?) {
         guard let id, let pending = Self.pendingWindowTabs.removeValue(forKey: id),
               pending.source.tabs.contains(where: { $0.id == id }) else { return }
-        pending.source.closeTab(pending.tab)
+        pending.source.closeTab(pending.tab, keepWindow: true)
         tabs = [pending.tab]
         activateTab(pending.tab)
     }
@@ -64,20 +78,29 @@ extension Browser {
         TabSnapshot(left: tab.left.location, right: tab.right?.location, split: tab.split, onRight: tab.onRight,
                     leftView: tab.left.viewSnapshot, rightView: tab.right?.viewSnapshot,
                     leftLibrary: tab.left.resourceLibraryID, rightLibrary: tab.right?.resourceLibraryID,
-                    leftRemote: tab.left.remoteLocation, rightRemote: tab.right?.remoteLocation)
+                    leftRemote: tab.left.remoteLocation, rightRemote: tab.right?.remoteLocation,
+                    leftRecentFiles: tab.left.isRecentFiles ? true : nil,
+                    rightRecentFiles: tab.right?.isRecentFiles == true ? true : nil)
     }
 
     func restoredTab(_ snapshot: TabSnapshot) -> BrowserTab {
-        let tab = BrowserTab(snapshot.left, hidden: settings.hidden)
-        if let id = snapshot.leftLibrary { tab.left.navigate(toLibrary: id) }
-        if let remote = snapshot.leftRemote { tab.left.navigate(remote: remote) }
+        func initialLocation(_ local: LocationReference?, library: UUID?, remote: RemoteLocation?, recent: Bool?) -> Pane.HistoryLocation {
+            if let remote { return Pane.HistoryLocation(remote: remote) }
+            if let library { return Pane.HistoryLocation(resourceLibraryID: library) }
+            if recent == true { return Pane.HistoryLocation(recentFiles: true) }
+            return Pane.HistoryLocation(location: local ?? defaultLocation)
+        }
+
+        let left = initialLocation(snapshot.left, library: snapshot.leftLibrary,
+                                   remote: snapshot.leftRemote, recent: snapshot.leftRecentFiles)
+        let tab = BrowserTab(initial: left, hidden: settings.hidden)
         if let view = snapshot.leftView { tab.left.restoreView(view) }
         if snapshot.split {
             tab.split = true
             tab.onRight = snapshot.onRight
-            let right = Pane(location: snapshot.right, showHidden: settings.hidden)
-            if let id = snapshot.rightLibrary { right.navigate(toLibrary: id) }
-            if let remote = snapshot.rightRemote { right.navigate(remote: remote) }
+            let initial = initialLocation(snapshot.right, library: snapshot.rightLibrary,
+                                          remote: snapshot.rightRemote, recent: snapshot.rightRecentFiles)
+            let right = Pane(initial: initial, showHidden: settings.hidden)
             if let view = snapshot.rightView { right.restoreView(view) }
             tab.right = right
         }
@@ -92,43 +115,42 @@ struct BrowserMenus: Commands {
 
     var body: some Commands {
         CommandGroup(after: .toolbar) {
-            Button("自定工具栏…") { browser?.showingToolbarEditor = true }.disabled(browser == nil)
+            Button(menuTitle("自定工具栏…", shortcut: "editToolbar")) { browser?.showingToolbarEditor = true }.disabled(browser == nil)
         }
         CommandGroup(before: .help) {
-            let shortcut = library.settings.actionSearchShortcut ?? .commandShiftP
-            Button("查找操作…") { browser?.showingActionSearch = true }
-                .keyboardShortcut("p", modifiers: shortcut.modifiers).disabled(browser == nil)
+            Button(menuTitle("查找操作…", shortcut: "actionSearch")) { browser?.showingActionSearch = true }
+                .disabled(browser == nil)
         }
         CommandGroup(after: .newItem) {
-            Button("新建标签") { browser?.newTab() }.keyboardShortcut("t").disabled(browser == nil)
-            Button("关闭标签") { if let browser { browser.closeTab(browser.tab) } }
-                .keyboardShortcut("w", modifiers: [.command, .shift]).disabled(browser == nil)
+            Button(menuTitle("新建标签", shortcut: "newTab")) { browser?.newTab() }.disabled(browser == nil)
+            Button(menuTitle("关闭标签", shortcut: "closeTab")) { if let browser { browser.closeTab(browser.tab) } }
+                .disabled(browser == nil)
             Divider()
-            Button("新建资料库…") { browser?.editResourceLibrary() }.disabled(browser == nil)
-            Button("工作区…") { browser?.showingWorkspaces = true }.disabled(browser == nil)
+            Button(menuTitle("新建资料库…", shortcut: "newLibrary")) { browser?.editResourceLibrary() }.disabled(browser == nil)
+            Button(menuTitle("工作区…", shortcut: "workspaces")) { browser?.showingWorkspaces = true }.disabled(browser == nil)
             if let browser, !library.namedWorkspaces.isEmpty {
                 Menu("打开工作区") {
                     ForEach(library.namedWorkspaces) { workspace in
-                        Button(workspace.name) { browser.openWorkspace(workspace) }
+                        Button(menuTitle(workspace.name, shortcut: "workspace.\(workspace.id)")) { browser.openWorkspace(workspace) }
                     }
                 }
             }
         }
         CommandGroup(after: .undoRedo) {
-            Button(operations.undoAction?.title ?? "撤销文件操作") { operations.undo() }
-                .keyboardShortcut("z", modifiers: [.command, .option])
+            Button(menuTitle(operations.undoAction?.title ?? "撤销文件操作", shortcut: "undo")) { operations.undo() }
+
                 .disabled(operations.undoAction == nil || operations.running || operations.undoing)
-            if let browser { button(browser.selectByConditionCommand()) }
+            if let browser { button(browser.selectByConditionCommand(), shortcut: "conditionalSelect") }
         }
         CommandMenu("文件操作") {
             if let browser {
                 let pane = browser.pane
                 let entries = pane.selected
-                Button("打开    \(library.settings.keys.openHint)") { browser.open(entries) }.disabled(entries.isEmpty)
+                Button(menuTitle("打开", shortcut: "open")) { browser.open(entries) }.disabled(entries.isEmpty)
                 button(browser.previewCommand(entries))
                 button(browser.renameCommand(entries, pane: pane))
                 Divider()
-                button(browser.createCommand(pane.directory, folder: true)).keyboardShortcut("n", modifiers: [.command, .shift])
+                button(browser.createCommand(pane.directory, folder: true))
                 button(browser.createCommand(pane.directory, folder: false))
                 Divider()
                 button(browser.copyCommand(entries))
@@ -139,26 +161,26 @@ struct BrowserMenus: Commands {
                 button(browser.archiveCommand(entries, in: pane, extracting: true))
                 button(browser.shareCommand(entries))
                 Menu("位置") {
-                    button(browser.selectedPathsCommand(entries, directory: pane.directory))
-                    button(browser.informationCommand(entries))
+                    button(browser.selectedPathsCommand(entries, directory: pane.directory), shortcut: "path")
+                    button(browser.informationCommand(entries), shortcut: "info")
                 }
                 Divider()
-                button(browser.transferCommand(.copy, pane: pane, entries: entries)).keyboardShortcut("c", modifiers: [.command, .option])
-                button(browser.transferCommand(.move, pane: pane, entries: entries)).keyboardShortcut("m", modifiers: [.command, .option])
-                button(browser.compareCommand())
-                button(browser.directorySyncCommand())
-                button(browser.diskSurveyCommand())
+                button(browser.transferCommand(.copy, pane: pane, entries: entries))
+                button(browser.transferCommand(.move, pane: pane, entries: entries))
+                button(browser.compareCommand(), shortcut: "compare")
+                button(browser.directorySyncCommand(), shortcut: "directorySync")
+                button(browser.diskSurveyCommand(), shortcut: "diskSurvey")
                 Menu("开发者工具") {
-                    button(browser.gitStatusCommand())
-                    button(browser.externalDiffCommand())
-                    button(browser.checksumCommand())
+                    button(browser.gitStatusCommand(), shortcut: "gitStatus")
+                    button(browser.externalDiffCommand(), shortcut: "externalDiff")
+                    button(browser.checksumCommand(), shortcut: "checksum")
                 }
                 Menu("远程动作") {
                     ForEach(library.remoteActions) { action in
-                        Button(action.name) { browser.remoteActionPreview = action }
+                        Button(menuTitle(action.name, shortcut: "remoteAction.\(action.id)")) { browser.remoteActionPreview = action }
                     }
                     if !library.remoteActions.isEmpty { Divider() }
-                    Button("管理远程动作…") { browser.showingRemoteActions = true }
+                    Button(menuTitle("管理远程动作…", shortcut: "manageRemoteActions")) { browser.showingRemoteActions = true }
                 }
                 Divider()
                 button(browser.trashCommand(entries))
@@ -167,28 +189,27 @@ struct BrowserMenus: Commands {
         CommandMenu("视图") {
             if let browser {
                 let pane = browser.pane
-                Button("详情列表") { pane.viewMode = .details; browser.focusOrReport(.files) }.keyboardShortcut("1")
-                Button("图标视图") { pane.viewMode = .icons; browser.focusOrReport(.files) }.keyboardShortcut("2")
-                Button("分栏视图") { pane.viewMode = .columns; browser.focusOrReport(.files) }.keyboardShortcut("3")
+                Button(menuTitle("详情列表", shortcut: "list")) { pane.viewMode = .details; browser.focusOrReport(.files) }
+                Button(menuTitle("图标视图", shortcut: "icons")) { pane.viewMode = .icons; browser.focusOrReport(.files) }
+                Button(menuTitle("分栏视图", shortcut: "columns")) { pane.viewMode = .columns; browser.focusOrReport(.files) }
                 Divider()
-                Toggle("显示隐藏项", isOn: Binding(get: { library.settings.hidden }, set: { library.settings.hidden = $0 }))
-                    .keyboardShortcut(".", modifiers: [.command, .shift])
-                Toggle("显示扩展名", isOn: Binding(get: { library.settings.extensions }, set: { library.settings.extensions = $0 }))
-                Toggle("项目复选框", isOn: Binding(get: { library.settings.checkboxes }, set: { library.settings.checkboxes = $0 }))
+                Toggle(menuTitle("显示隐藏项", shortcut: "hidden"), isOn: Binding(get: { library.settings.hidden }, set: { library.settings.hidden = $0 }))
+
+                Toggle(menuTitle("显示扩展名", shortcut: "extensions"), isOn: Binding(get: { library.settings.extensions }, set: { library.settings.extensions = $0 }))
+                Toggle(menuTitle("项目复选框", shortcut: "checkboxes"), isOn: Binding(get: { library.settings.checkboxes }, set: { library.settings.checkboxes = $0 }))
                 Divider()
-                Button(browser.tab.split ? "关闭双窗格" : "打开双窗格") { browser.toggleSplit() }.keyboardShortcut("d", modifiers: [.command, .shift])
-                Button("切换活动窗格") { browser.switchPane() }.keyboardShortcut(.tab, modifiers: [.option]).disabled(!browser.tab.split)
-                Button("显示暂存区") { browser.toggleStack() }
-                Toggle("检查器", isOn: Binding(get: { browser.moduleInspectorVisible }, set: { _ in browser.inspectorCommand().perform() }))
-                    .keyboardShortcut("i", modifiers: [.command, .option])
-                let shortcut = library.settings.terminalShortcut
+                Button(menuTitle(browser.tab.split ? "关闭双窗格" : "打开双窗格", shortcut: "split")) { browser.toggleSplit() }
+                Button(menuTitle("切换活动窗格", shortcut: "switchPane")) { browser.switchPane() }.disabled(!browser.tab.split)
+                Button(menuTitle("显示暂存区", shortcut: "stack")) { browser.toggleStack() }
+                Toggle(menuTitle("检查器", shortcut: "inspector"), isOn: Binding(get: { browser.moduleInspectorVisible }, set: { _ in browser.inspectorCommand().perform() }))
+
                 button(browser.terminalCommand(pane.directory, targeted: false))
-                    .keyboardShortcut(KeyEquivalent(shortcut.key.first ?? "t"), modifiers: shortcut.swiftUIFlags)
-                Button("任务中心") { browser.showingTasks = true }
-                Button("自定右键菜单…") { browser.customizeMenu(.file) }
-                Button("工作区模块布局…") { browser.editingWorkspaceModules = true }
+
+                Button(menuTitle("任务中心", shortcut: "tasks")) { browser.showingTasks = true }
+                Button(menuTitle("自定右键菜单…", shortcut: "editMenus")) { browser.customizeMenu(.file) }
+                Button(menuTitle("工作区模块布局…", shortcut: "workspaceModules")) { browser.editingWorkspaceModules = true }
                 if browser.workspaceModules.placement(of: .preview) != .none {
-                    Toggle("显示预览模块", isOn: Binding(get: { browser.isWorkspaceModuleVisible(.preview) }, set: { on in
+                    Toggle(menuTitle("显示预览模块", shortcut: "previewModule"), isOn: Binding(get: { browser.isWorkspaceModuleVisible(.preview) }, set: { on in
                         if on { browser.hiddenWorkspaceModules.remove(.preview) }
                         else { browser.hideWorkspaceModule(.preview) }
                     }))
@@ -197,61 +218,66 @@ struct BrowserMenus: Commands {
         }
         CommandMenu("前往") {
             if let browser {
-                Button("主页") { browser.navigate(nil) }
-                Button("后退") { if let index = browser.pane.historyBack.first?.0 { browser.goHistory(index) } }
-                    .keyboardShortcut("[").disabled(!browser.pane.canBack)
-                Button("前进") { if let index = browser.pane.historyForward.first?.0 { browser.goHistory(index) } }
-                    .keyboardShortcut("]").disabled(!browser.pane.canForward)
-                Button("向上") { browser.goUp() }.disabled(!browser.canGoUp)
-                Button("编辑地址    \(library.settings.keys.addressHint)") { browser.focus(.address) }
-                Button("搜索当前目录") { browser.focus(.search) }.keyboardShortcut("f")
-                    .disabled(browser.pane.directory == nil && browser.pane.resourceLibraryID == nil)
-                Button("高级搜索…") { browser.editAdvancedSearch() }
+                Button(menuTitle("最近访问", shortcut: "recentFiles")) { browser.showRecentFiles() }
+                Button(menuTitle("后退", shortcut: "back")) { browser.stepHistory(backward: true) }
+                    .disabled(!browser.pane.canBack)
+                Button(menuTitle("前进", shortcut: "forward")) { browser.stepHistory(backward: false) }
+                    .disabled(!browser.pane.canForward)
+                Button(menuTitle("向上", shortcut: "parent")) { browser.goUp() }.disabled(!browser.canGoUp)
+                Button(menuTitle("编辑地址", shortcut: "address")) { browser.focus(.address) }
+                Button(menuTitle("搜索当前目录", shortcut: "search")) { browser.focus(.search) }
+                    .disabled(browser.pane.directory == nil && !browser.pane.filtersCurrentItemsOnly)
+                Button(menuTitle("高级搜索…", shortcut: "advancedSearch")) { browser.editAdvancedSearch() }
                     .disabled(browser.pane.directory == nil || browser.pane.resourceLibraryID != nil)
-                button(browser.pairRemoteCommand())
-                button(browser.systemTerminalCommand(browser.pane.directory))
-                Button("聚焦侧栏") { browser.focus(.sidebar) }.keyboardShortcut("l", modifiers: [.control, .option])
-                Button("聚焦文件列表") { browser.focusOrReport(.files) }.keyboardShortcut("l", modifiers: [.command, .option])
-                Button("上一个标签") { browser.cycleTab(-1) }.keyboardShortcut(.tab, modifiers: [.control, .shift])
-                Button("下一个标签") { browser.cycleTab(1) }.keyboardShortcut(.tab, modifiers: [.control])
+                button(browser.pairRemoteCommand(), shortcut: "pairRemote")
+                button(browser.systemTerminalCommand(browser.pane.directory), shortcut: "systemTerminal")
+                Button(menuTitle("聚焦侧栏", shortcut: "focusSidebar")) { browser.focus(.sidebar) }
+                Button(menuTitle("聚焦文件列表", shortcut: "focusFiles")) { browser.focusOrReport(.files) }
+                Button(menuTitle("上一个标签", shortcut: "previousTab")) { browser.cycleTab(-1) }
+                Button(menuTitle("下一个标签", shortcut: "nextTab")) { browser.cycleTab(1) }
             }
         }
     }
 
-    private func button(_ command: FileCommand) -> some View {
-        Button(command.title + (command.hint.isEmpty ? "" : "    \(command.hint)"), action: command.perform)
-            .disabled(!command.enabled)
-    }
-}
 
-extension TerminalShortcut {
-    var swiftUIFlags: EventModifiers {
-        switch self {
-        case .grave: .control
-        case .t: [.control, .option]
-        case .j: [.command, .shift]
-        }
+    private func menuTitle(_ title: String, shortcut: String?) -> String {
+        guard let shortcut else { return title }
+        let label = library.settings.shortcut(for: shortcut).label
+        return label.isEmpty ? title : "\(title)    \(label)"
+    }
+
+    private func button(_ command: FileCommand, shortcut: String? = nil) -> some View {
+        Button(menuTitle(command.title, shortcut: shortcut ?? command.key), action: command.perform)
+            .disabled(!command.enabled)
     }
 }
 
 struct PreferencesView: View {
     @Bindable private var library = Library.shared
+    @Environment(\.appTheme) private var theme
     @State private var editingMenu = false
     @State private var editingToolbar = false
 
     var body: some View {
         TabView(selection: $library.preferencesSection) {
             general.tabItem { Label("通用", systemImage: "gearshape") }.tag(PreferencesSection.general)
+            DisplayPreferences().tabItem { Label("显示", systemImage: "display") }.tag(PreferencesSection.display)
+            ShortcutPreferences().tabItem { Label("快捷键", systemImage: "keyboard") }.tag(PreferencesSection.shortcuts)
             RemotePreferences().tabItem { Label("远程位置", systemImage: "network") }.tag(PreferencesSection.remote)
+            NetworkProxyPreferences().tabItem { Label("代理", systemImage: "globe") }.tag(PreferencesSection.proxy)
         }.frame(width: 740, height: 620)
     }
 
     private var general: some View {
         Form {
-            Picker("启动位置", selection: $library.settings.startup) {
-                ForEach(Startup.allCases) { Text($0.rawValue).tag($0) }
-            }
-            if library.settings.startup == .folder {
+            VStack(alignment: .leading, spacing: 7) {
+                LabeledContent("启动位置") {
+                    Picker("启动位置", selection: $library.settings.startup) {
+                        ForEach(Startup.available) { Text($0.rawValue).tag($0) }
+                    }
+                    .labelsHidden()
+                }
+                PreferencesSeparator()
                 LabeledContent("指定目录") {
                     Button(library.settings.startupFolder?.url.path ?? "个人目录 · 选择…") {
                         let panel = NSOpenPanel()
@@ -260,29 +286,160 @@ struct PreferencesView: View {
                         panel.directoryURL = library.settings.startupFolder?.url ?? FileManager.default.homeDirectoryForCurrentUser
                         if panel.runModal() == .OK, let url = panel.url { library.settings.startupFolder = LocationReference(url) }
                     }
+                    .settingsShortcut(.chooseStartupFolder)
+                }
+                .disabled(library.settings.startup != .folder)
+                PreferencesSeparator()
+                LabeledContent("新标签打开位置") {
+                    Picker("新标签打开位置", selection: Binding(
+                        get: { library.settings.newTabLocation ?? .previousTab },
+                        set: { library.settings.newTabLocation = $0 }
+                    )) {
+                        ForEach(NewTabLocation.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .labelsHidden()
+                }
+                PreferencesSeparator()
+                LoginLaunchToggle()
+                if library.settings.newTabLocation == .folder {
+                    PreferencesSeparator()
+                    LabeledContent("新标签默认目录") {
+                        Button(library.settings.newTabFolder?.url.path ?? "个人目录 · 选择…") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            panel.directoryURL = library.settings.newTabFolder?.url ?? FileManager.default.homeDirectoryForCurrentUser
+                            if panel.runModal() == .OK, let url = panel.url { library.settings.newTabFolder = LocationReference(url) }
+                        }
+                        .settingsShortcut(.chooseNewTabFolder)
+                    }
+                }
+                PreferencesSeparator()
+                Toggle("显示隐藏项", isOn: $library.settings.hidden)
+                PreferencesSeparator()
+                Toggle("显示扩展名", isOn: $library.settings.extensions)
+                PreferencesSeparator()
+                Toggle("项目复选框", isOn: $library.settings.checkboxes)
+            }
+            Section("菜单与工具栏") {
+                VStack(alignment: .leading, spacing: 7) {
+                    Button("右键菜单…") { editingMenu = true }.settingsShortcut(.editContextMenus)
+                    PreferencesSeparator()
+                    Button("工具栏…") { editingToolbar = true }.settingsShortcut(.editSettingsToolbar)
                 }
             }
-            Picker("文件列表键位", selection: $library.settings.keys) {
-                ForEach(KeyPreset.allCases) { Text($0.rawValue).tag($0) }
+            Section("侧栏板块") {
+                let order = library.settings.orderedSidebarSections
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(Array(order.enumerated()), id: \.element) { index, section in
+                        if index > 0 { PreferencesSeparator() }
+                        HStack {
+                            Toggle(section.title, isOn: sidebarVisibility(section))
+                                .toggleStyle(.checkbox)
+                            Spacer()
+                            sidebarOrderButton(section, offset: -1, disabled: index == 0)
+                            sidebarOrderButton(section, offset: 1, disabled: index == order.count - 1)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
             }
-            Picker("显示终端快捷键", selection: $library.settings.terminalShortcut) {
-                ForEach(TerminalShortcut.allCases) { Text($0.rawValue).tag($0) }
+            Section("详情列表默认列") {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .leading), count: 4), spacing: 8) {
+                    ForEach(DetailColumn.optionalColumns, id: \.self) { column in
+                        Toggle(column.title, isOn: columnVisibility(column))
+                    }
+                }
+                .toggleStyle(.checkbox)
             }
-            Picker("查找操作快捷键", selection: Binding(get: { library.settings.actionSearchShortcut ?? .commandShiftP },
-                                                      set: { library.settings.actionSearchShortcut = $0 })) {
-                ForEach(ActionSearchShortcut.allCases) { Text($0.rawValue).tag($0) }
-            }
-            Toggle("显示隐藏项", isOn: $library.settings.hidden)
-            Toggle("显示扩展名", isOn: $library.settings.extensions)
-            Toggle("项目复选框", isOn: $library.settings.checkboxes)
-            Section("菜单与工具栏") {
-                Button("右键菜单…") { editingMenu = true }
-                Button("工具栏…") { editingToolbar = true }
+            Section("文件夹大小") {
+                Toggle("计算并缓存文件夹大小", isOn: Binding(
+                    get: { library.settings.cachesFolderSizes == true },
+                    set: { library.settings.cachesFolderSizes = $0 }
+                ))
+                .toggleStyle(.checkbox)
             }
             Section("开发者工具") { ExternalDiffToolPicker() }
         }
         .sheet(isPresented: $editingToolbar) { ToolbarEditor(browser: nil) }
         .sheet(isPresented: $editingMenu) { MenuEditor(workspaceID: nil, request: nil) }
         .formStyle(.grouped)
+        .scrollContentBackground(theme == .standard ? .automatic : .hidden)
+        .background(theme.windowColor)
+    }
+
+    private func columnVisibility(_ column: DetailColumn) -> Binding<Bool> {
+        Binding(
+            get: { (library.settings.detailColumns ?? DetailColumn.defaultColumns).contains(column) },
+            set: { visible in
+                var columns = library.settings.detailColumns ?? DetailColumn.defaultColumns
+                if visible { columns.insert(column) } else { columns.remove(column) }
+                library.settings.detailColumns = columns
+            }
+        )
+    }
+
+    private func sidebarOrderButton(_ section: SidebarSection, offset: Int, disabled: Bool) -> some View {
+        let label = (offset < 0 ? "上移" : "下移") + section.title
+        return Button(label, systemImage: offset < 0 ? "arrow.up" : "arrow.down") {
+            var order = library.settings.orderedSidebarSections
+            guard let index = order.firstIndex(of: section), order.indices.contains(index + offset) else { return }
+            order.swapAt(index, index + offset)
+            library.settings.sidebarSectionOrder = order
+        }
+        .labelStyle(.iconOnly)
+        .disabled(disabled)
+        .help(label)
+    }
+
+    private func sidebarVisibility(_ section: SidebarSection) -> Binding<Bool> {
+        Binding(
+            get: { library.settings.showsSidebar(section) },
+            set: { visible in
+                var hidden = library.settings.hiddenSidebarSections ?? []
+                if visible { hidden.remove(section) } else { hidden.insert(section) }
+                library.settings.hiddenSidebarSections = hidden
+            }
+        )
+    }
+}
+
+struct PreferencesSeparator: View {
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.055))
+            .frame(height: 1 / displayScale)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct LoginLaunchToggle: View {
+    @State private var status = SMAppService.mainApp.status
+    @State private var issue: String?
+
+    var body: some View {
+        HStack {
+            Toggle("登录时打开 Macosplorer", isOn: Binding(get: {
+                status == .enabled || status == .requiresApproval
+            }, set: { enabled in
+                do {
+                    if enabled { try SMAppService.mainApp.register() }
+                    else { try SMAppService.mainApp.unregister() }
+                    issue = nil
+                } catch { issue = error.localizedDescription }
+                status = SMAppService.mainApp.status
+            }))
+            if status == .requiresApproval {
+                Button("在系统设置中批准…") { SMAppService.openSystemSettingsLoginItems() }
+            }
+            Spacer()
+            if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
+        }
+        .onAppear { status = SMAppService.mainApp.status }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            status = SMAppService.mainApp.status
+        }
     }
 }

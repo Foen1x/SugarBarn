@@ -39,9 +39,11 @@ struct FileCommand {
 @MainActor
 final class ActionMenuItem: NSMenuItem {
     private let perform: () -> Void
+    let commandKey: String?
 
     init(_ command: FileCommand) {
         perform = command.perform
+        commandKey = command.key
         super.init(title: command.menuTitle, action: #selector(call), keyEquivalent: "")
         target = self
         isEnabled = command.enabled
@@ -52,6 +54,12 @@ final class ActionMenuItem: NSMenuItem {
 
     required init(coder: NSCoder) { fatalError("ActionMenuItem uses a command closure") }
     @objc private func call() { perform() }
+
+    func performShortcut() -> Bool {
+        guard isEnabled else { return false }
+        perform()
+        return true
+    }
 }
 
 @MainActor
@@ -88,16 +96,31 @@ struct KeyboardContextMenu: ViewModifier {
         content
             .background(MenuAnchor(view: anchor))
             .onKeyPress { press in
+                guard anchor.window != nil else { return .ignored }
+                let key = ShortcutBinding(press: press)
+                let settings = Library.shared.settings
                 let code = press.key.character.unicodeScalars.first?.value
-                let modifiers = press.modifiers.intersection([.shift, .control, .option, .command])
-                let shortcut = code == UInt32(NSF10FunctionKey) && modifiers == .shift
-                let menuKey = code == UInt32(NSMenuFunctionKey) && modifiers.isEmpty
-                guard shortcut || menuKey, anchor.window != nil else { return .ignored }
+                let shortcut = settings.matchesShortcut(key, action: "contextMenu")
+                let menuKey = code == UInt32(NSMenuFunctionKey) && key.modifiers == 0
+                let contextual = settings.shortcuts?.first { $0.key.hasPrefix("context.") && $0.value == key }
+                guard shortcut || menuKey || contextual != nil else { return .ignored }
                 let popup = menu()
+                if let contextual {
+                    let id = String(contextual.key.dropFirst("context.".count))
+                    return perform(id, in: popup) ? .handled : .ignored
+                }
                 guard !popup.items.isEmpty else { return .ignored }
                 popup.popUp(positioning: nil, at: NSPoint(x: 4, y: anchor.bounds.maxY), in: anchor)
                 return .handled
             }
+    }
+
+    private func perform(_ id: String, in menu: NSMenu) -> Bool {
+        for item in menu.items {
+            if let command = item as? ActionMenuItem, command.commandKey == id { return command.performShortcut() }
+            if let submenu = item.submenu, perform(id, in: submenu) { return true }
+        }
+        return false
     }
 
     private struct MenuAnchor: NSViewRepresentable {
@@ -368,8 +391,9 @@ extension Browser {
 
     func sortCommands(_ pane: Pane) -> [FileCommand] {
         DirectorySort.allCases.filter { $0 != .location || pane.showsSource }.map { sort in
-            let ascending = pane.sort == sort ? !pane.ascending : true
-            let icon = pane.sort == sort ? (pane.ascending ? "chevron.up" : "chevron.down") : "arrow.up.arrow.down"
+            let selected = !pane.sortsByRecentAccess && pane.sort == sort
+            let ascending = selected ? !pane.ascending : true
+            let icon = selected ? (pane.ascending ? "chevron.up" : "chevron.down") : "arrow.up.arrow.down"
             return .init(title: "按\(sort.rawValue)排序", icon: icon, key: sort.menuKey) { pane.setSort(sort, ascending: ascending) }
         }
     }
@@ -384,7 +408,11 @@ extension Browser {
         let reset = FileCommand(title: "恢复列宽", icon: "arrow.left.and.right", key: "resetColumns") {
             pane.columnWidths.removeAll()
         }
-        return MenuParts(primary: sortCommands(pane) + groupCommands(pane), more: toggleColumns, last: [reset])
+        let useDefault = FileCommand(title: "使用默认显示列", icon: "arrow.uturn.backward", key: "defaultColumns",
+                                     reason: pane.columnOverride == nil ? "正在使用默认显示列" : nil) {
+            pane.columnOverride = nil
+        }
+        return MenuParts(primary: sortCommands(pane) + groupCommands(pane), more: toggleColumns, last: [useDefault, reset])
     }
 
     func groupCommands(_ pane: Pane) -> [FileCommand] {
@@ -428,44 +456,7 @@ extension Browser {
                          more: details.map { $0.validating([reference]) })
     }
 
-    func handleKey(_ event: NSEvent, pane: Pane, showContext: () -> Void) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        let preset = settings.keys
-        let fileModifier: NSEvent.ModifierFlags = preset == .mac ? .command : .control
-        let entries = pane.selected
-        func execute(_ command: FileCommand) { if command.enabled { command.perform() } }
 
-        if flags == fileModifier {
-            switch key {
-            case "z": operations.undo(); return true
-            case "a": pane.selection.formUnion(pane.rows.map(\.id)); return true
-            case "c": execute(copyCommand(entries)); return true
-            case "x": execute(copyCommand(entries, cut: true, showsSource: pane.showsSource)); return true
-            case "v": execute(pasteCommand(pane.directory)); return true
-            case "l": focus(.address); return true
-            default: break
-            }
-        }
-        if event.keyCode == 36 || event.keyCode == 76, flags.isEmpty {
-            if preset == .mac { execute(renameCommand(entries, pane: pane)) } else { open(entries) }
-            return true
-        }
-        if event.keyCode == 120, flags.isEmpty, preset == .windows { execute(renameCommand(entries, pane: pane)); return true }
-        if event.keyCode == 125, flags == .command { open(entries); return true }
-        if event.keyCode == 126, flags == .command { goUp(); return true }
-        if event.keyCode == 49, flags.isEmpty { quickLook(entries); return true }
-        if (event.keyCode == 51 && flags == .command) || (event.keyCode == 117 && preset == .windows && flags.isEmpty) {
-            execute(trashCommand(entries)); return true
-        }
-        let functionKey = event.charactersIgnoringModifiers?.unicodeScalars.first?.value
-        if ((event.keyCode == 109 || functionKey == UInt32(NSF10FunctionKey)) && flags == .shift) ||
-            (flags.isEmpty && (event.keyCode == 110 || functionKey == UInt32(NSMenuFunctionKey))) {
-            showContext(); return true
-        }
-        if event.keyCode == 53, flags.isEmpty, pane.hasSearch { pane.applySearch(""); return true }
-        return false
-    }
 }
 
 extension DirectorySort {

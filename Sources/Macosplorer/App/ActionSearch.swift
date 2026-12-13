@@ -60,6 +60,7 @@ extension Browser {
                  object: String? = nil, hint: String? = nil) {
             var command = command
             if let hint { command.hint = hint }
+            if settings.shortcuts?[id] != nil { command.hint = settings.shortcut(for: id).label }
             if command.detail == nil { command.detail = object }
             result.append(SearchableAction(id: id, menu: menu, command: command, aliases: aliases))
         }
@@ -135,26 +136,56 @@ extension Browser {
         add("editToolbar", "显示", .init(title: "自定工具栏…", icon: "slider.horizontal.3") {
             self.showingToolbarEditor = true
         }, "工具栏设置 自定义")
-        add("home", "前往", .init(title: "主页", icon: "house") { self.navigate(nil) })
+        add("recentFiles", "前往", .init(title: "最近访问", icon: "clock") { self.showRecentFiles() }, "Spotlight 最近使用文件")
         add("back", "前往", .init(title: "后退", icon: "chevron.left", hint: "⌘[", reason: pane.canBack ? nil : "没有更早的位置") {
-            if let index = pane.historyBack.first?.0 { self.goHistory(index) }
+            self.stepHistory(backward: true)
         })
         add("forward", "前往", .init(title: "前进", icon: "chevron.right", hint: "⌘]", reason: pane.canForward ? nil : "没有更后的位置") {
-            if let index = pane.historyForward.first?.0 { self.goHistory(index) }
+            self.stepHistory(backward: false)
         })
         add("parent", "前往", .init(title: "向上", icon: "arrow.up",
                                    reason: canGoUp ? nil : "没有可用的上级目录") { self.goUp() }, "父目录")
         add("address", "前往", .init(title: "编辑地址", icon: "pencil.line", hint: settings.keys.addressHint) { self.focus(.address) }, "路径", object: activePath)
         add("search", "前往", .init(title: "搜索当前目录", icon: "magnifyingglass", hint: "⌘F",
-                                   reason: pane.directory == nil && pane.resourceLibraryID == nil ? "当前无可用目录" : nil) { self.focus(.search) }, object: activePath)
+                                   reason: pane.directory == nil && !pane.filtersCurrentItemsOnly ? "当前无可用目录" : nil) { self.focus(.search) }, object: activePath)
         add("advancedSearch", "前往", .init(title: "高级搜索…", icon: "line.3.horizontal.decrease.circle",
                                            reason: pane.resourceLibraryID != nil ? "请选择实际目录" : pane.directory == nil ? "当前无可用目录" : nil) {
             self.editAdvancedSearch()
         }, "智能文件夹 标签 内容", object: activePath)
         add("pairRemote", "前往", pairRemoteCommand(), "双窗格 SSH SFTP 目录配对")
-        guard includeContext else { return result }
+        add("actionSearch", "视图", .init(title: "查找操作…", icon: "magnifyingglass") { self.showingActionSearch = true })
+        add("previousTab", "文件", .init(title: "上一个标签", icon: "chevron.left") { self.cycleTab(-1) })
+        add("nextTab", "文件", .init(title: "下一个标签", icon: "chevron.right") { self.cycleTab(1) })
+        add("focusSidebar", "前往", .init(title: "聚焦侧栏", icon: "sidebar.left") { self.focus(.sidebar) })
+        add("focusFiles", "前往", .init(title: "聚焦文件列表", icon: "list.bullet") { self.focusOrReport(.files) })
+        let visibleRemoteRows = remoteLocation == nil ? [] : pane.visibleRemoteRows(showHidden: settings.hidden)
+        let canSelectAll = remoteLocation == nil ? !pane.rows.isEmpty : !visibleRemoteRows.isEmpty
+        add("selectAll", "编辑", .init(title: "选择所有文件", icon: "checkmark.square", reason: canSelectAll ? nil : "当前无项目") {
+            if remoteLocation != nil { pane.remoteSelection.formUnion(visibleRemoteRows.map(\.path)) }
+            else { pane.selection.formUnion(pane.rows.map(\.id)) }
+        })
+        add("clearSearch", "前往", .init(title: "清除搜索", icon: "xmark.circle", reason: pane.hasSearch ? nil : "当前没有搜索") {
+            pane.applySearch("")
+        })
+        add("refresh", "前往", .init(title: "刷新", icon: "arrow.clockwise", reason: pane.isHome ? "当前为主页" : nil) { pane.reload() })
+        add("currentPath", "前往", .init(title: "复制完整地址", icon: "link",
+                                      reason: editableAddress.isEmpty ? "当前无可用路径" : nil) { self.copyAddress() })
+        add("addressLeaf", "前往", .init(title: "复制末级目录名", icon: "doc.on.doc",
+                                      reason: addressLeaf.isEmpty ? "当前无可用路径" : nil) { self.copyText(self.addressLeaf) })
+        add("pin", "前往", .init(title: "固定此目录", icon: "pin", reason: pane.directory == nil ? "当前无可用目录" : nil) {
+            if let url = pane.directory { self.library.addQuickAccessFolder(url) }
+        })
+        add("addQuickAccess", "前往", .init(title: "增加到快速访问…", icon: "pin") {
+            self.library.chooseQuickAccessFolder(startingAt: pane.directory)
+        })
+        add("previewModule", "视图", .init(title: "显示预览模块", icon: "eye",
+            reason: workspaceModules.placement(of: .preview) == .none ? "当前未配置预览模块" : nil) {
+            if self.isWorkspaceModuleVisible(.preview) { self.hideWorkspaceModule(.preview) }
+            else { self.hiddenWorkspaceModules.remove(.preview) }
+        })
         add("manageRemoteActions", "文件操作 → 远程动作",
             .init(title: "管理远程动作…", icon: "list.bullet") { self.showingRemoteActions = true }, "SFTP SCP 自动化")
+        guard includeContext else { return result }
         for action in library.remoteActions {
             add("remoteAction.\(action.id)", "文件操作 → 远程动作",
                 .init(title: action.name, icon: "arrow.left.arrow.right") { self.remoteActionPreview = action }, "SFTP SCP 自动化")
@@ -177,8 +208,11 @@ extension Browser {
                 addMenu(.stack, stackMenu(item), target: item.id.uuidString, detail: item.location.url.path)
             }
         }
-        for pin in library.pins {
-            addMenu(.location, pinMenu(pin), target: "pin·" + pin.id, detail: pin.url.path)
+        addMenu(.location, quickAccessControls, target: "quickAccess", detail: "快速访问", excluding: ["addQuickAccess"])
+        let controls = Set(quickAccessControls.primary.compactMap(\.key))
+        for item in library.visibleQuickAccessItems {
+            addMenu(.location, quickAccessMenu(item), target: "pin·" + item.id, detail: item.url?.path ?? item.name,
+                    excluding: controls)
         }
         for volume in library.knownVolumes {
             addMenu(.location, volumeMenu(volume), target: "local·" + volume.id, detail: volume.url.path)

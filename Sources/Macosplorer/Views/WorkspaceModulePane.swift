@@ -4,6 +4,7 @@ import Quartz
 import SwiftUI
 
 struct WorkspaceModulePane: View {
+    @Environment(\.appTheme) private var theme
     let browser: Browser
     let module: WorkspaceModule
 
@@ -35,7 +36,7 @@ struct WorkspaceModulePane: View {
                 }
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(theme.controlColor)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(module.rawValue + "模块")
@@ -49,7 +50,7 @@ struct WorkspaceModulePane: View {
                 .labelStyle(.iconOnly).buttonStyle(.borderless)
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(.bar)
+        .background(theme.chromeBackground)
     }
 }
 

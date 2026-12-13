@@ -4,6 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct RemoteDirectoryView: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     let browser: Browser
     @Bindable var pane: Pane
     let location: RemoteLocation
@@ -16,7 +18,7 @@ struct RemoteDirectoryView: View {
     private var sessions: RemoteSessions { .shared }
     private var status: RemoteSessions.Status { sessions.status[location.mappingID] ?? .idle }
     private var rows: [RemoteDirectoryEntry] {
-        pane.remoteRows.filter { browser.settings.hidden || !$0.name.hasPrefix(".") }.sorted { lhs, rhs in
+        pane.visibleRemoteRows(showHidden: browser.settings.hidden).sorted { lhs, rhs in
             if lhs.attributes.directory != rhs.attributes.directory { return lhs.attributes.directory }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
@@ -63,7 +65,18 @@ struct RemoteDirectoryView: View {
             } else {
                 Table(rows, selection: $pane.remoteSelection) {
                     TableColumn("名称") { item in
-                        Label(item.name, systemImage: item.attributes.directory ? "folder" : item.attributes.symbolicLink ? "link" : "doc")
+                        Label {
+                            Text(item.name)
+                        } icon: {
+                            let fileIcons = browser.selectedFileIconTheme
+                            if fileIcons == .system || item.attributes.symbolicLink {
+                                Image(systemName: item.attributes.directory ? "folder" : item.attributes.symbolicLink ? "link" : "doc")
+                            } else {
+                                Image(nsImage: IconCache.icon(path: item.path.absolute, directory: item.attributes.directory,
+                                                              theme: fileIcons, light: colorScheme == .light))
+                                    .resizable().scaledToFit().frame(width: 17, height: 17)
+                            }
+                        }
                             .lineLimit(1).truncationMode(.middle)
                             .onDrag { RemoteDragSession.begin(dragPayload(item)) }
                     }
@@ -77,6 +90,7 @@ struct RemoteDirectoryView: View {
                     }.width(115)
                 }
                 .focused($focussed)
+                .scrollContentBackground(theme == .standard ? .automatic : .hidden)
                 .simultaneousGesture(TapGesture().onEnded { browser.activate(pane) })
                 .contextMenu(forSelectionType: RemotePath.self) { selected in
                     let (object, defaults) = remoteMenu(selected)
@@ -181,11 +195,14 @@ struct RemotePairingSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             switch request.choice {
-            case .address(let mappings, let path, let paneID):
+            case .address(let mappings, let path, let paneID, let navigation):
                 Text("选择远程映射").font(.title2)
                 Text(path.absolute).font(.caption).textSelection(.enabled)
                 ForEach(mappings) { mapping in
-                    Button(mapping.name) { dismiss(); browser.openRemoteAddress(path, mapping: mapping, paneID: paneID) }
+                    Button(mapping.name) {
+                        dismiss()
+                        browser.openRemoteAddress(path, mapping: mapping, paneID: paneID, navigation: navigation)
+                    }
                 }
             case .mappings(let mappings, let local, let tabID, let sourcePaneID):
                 Text("选择远程映射").font(.title2)

@@ -1,70 +1,201 @@
 import AppKit
 import FileCore
 import SwiftUI
+import UniformTypeIdentifiers
+
+private enum QuickAccessDrag {
+    static let type = UTType.utf8PlainText
+    static let prefix = "Macosplorer/QuickAccess/"
+
+    static func provider(for id: String) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { complete in
+            complete(Data((prefix + id).utf8), nil)
+            return nil
+        }
+        return provider
+    }
+}
 
 struct Sidebar: View {
     let browser: Browser
     @FocusState private var navigationFocused: Bool
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         let _ = browser.library.volumeRevision
         ScrollView {
             VStack(alignment: .leading, spacing: 3) {
-                row("主页", icon: "house", selected: browser.pane.isHome) { browser.navigate(nil) }
-                section("快速访问")
-                ForEach(browser.library.standardDirectories, id: \.0) { title, url, icon in
-                    row(title, icon: icon, selected: browser.pane.directory?.path == url.path) { browser.go(url) }
-                        .modifier(DirectoryNodeMenu(browser: browser, url: url))
-                }
-                ForEach(browser.library.pins) { pin in
-                    locationRow(pin, icon: "pin")
-                        .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.pinMenu(pin)) }
-                        .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.pinMenu(pin)) })
-                }
-                if !browser.library.smartFolders.isEmpty {
-                    section("智能文件夹")
-                    ForEach(browser.library.smartFolders) { folder in
-                        row(folder.name, icon: "folder.badge.gearshape", selected: browser.pane.smartFolderID == folder.id,
-                            detail: folder.root.availableURL == nil ? "离线 · \(folder.root.name)" : nil) {
-                            browser.openSmartFolder(folder)
-                        }
-                        .help(folder.root.url.path)
-                        .contextMenu {
-                            Button("编辑搜索条件…") { browser.editAdvancedSearch(folder) }
-                            Button("移除智能文件夹") { browser.library.smartFolders.removeAll { $0.id == folder.id } }
-                        }
-                    }
-                }
-                resourceLibraries
-                remoteLocations
-                section("目录树")
-                TreeBranch(url: FileManager.default.homeDirectoryForCurrentUser, treeRoot: true, browser: browser)
-                ForEach(browser.library.knownVolumes) { volume in
-                    if let root = volume.availableURL {
-                        TreeBranch(url: root, title: volume.volume?.name ?? volume.name, browser: browser)
-                    }
-                }
-                systemLocations
-                section("位置")
-                ForEach(browser.library.knownVolumes) { volume in
-                    locationRow(volume, title: volume.volume?.name ?? volume.name, icon: "externaldrive")
-                        .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.volumeMenu(volume)) }
-                        .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.volumeMenu(volume)) })
+                ForEach(browser.settings.orderedSidebarSections.filter(browser.settings.showsSidebar), id: \.self) { section in
+                    panel(section)
                 }
             }
             .padding(10)
         }
+        .focusable().focused($navigationFocused)
         .focusSection()
-        .background(.regularMaterial)
+        .background(theme.sidebarBackground)
         .accessibilityLabel("文件导航")
         .onChange(of: browser.sidebarFocus) { _, _ in navigationFocused = true }
     }
 
     @ViewBuilder
+    private func panel(_ section: SidebarSection) -> some View {
+        switch section {
+        case .quickAccess: quickAccess
+        case .smartFolders: if !browser.library.smartFolders.isEmpty { smartFolders }
+        case .libraries: resourceLibraries
+        case .remote: remoteLocations
+        case .directoryTree: directoryTree
+        case .locations: locations
+        case .network: networkVolumes
+        case .cloud: cloudLocations
+        case .home: EmptyView()
+        }
+    }
+
+    private var quickAccess: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                section(SidebarSection.quickAccess.title)
+                Spacer()
+                Button("增加到快速访问", systemImage: "plus", action: chooseQuickAccessFolder)
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .help("增加到快速访问…")
+                    .padding(.top, 9)
+            }
+            .contentShape(Rectangle())
+            .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.quickAccessControls) }
+            .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.quickAccessControls) })
+            .onDrop(of: [QuickAccessDrag.type, .fileURL], isTargeted: nil) { providers in
+                dropQuickAccess(providers, beside: nil, after: true)
+            }
+            ForEach(browser.library.visibleQuickAccessItems) { item in
+                quickAccessRow(item)
+            }
+        }
+    }
+
+    private func quickAccessRow(_ item: QuickAccessItem) -> some View {
+        quickAccessLabel(item)
+        .padding(.trailing, 23)
+        .overlay(alignment: .trailing) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .frame(width: 23, height: 25)
+                .contentShape(Rectangle())
+                .help("拖动排序")
+                .accessibilityLabel("拖动排序 \(item.name)")
+                .onDrag { QuickAccessDrag.provider(for: item.id) }
+        }
+        .onDrop(of: [QuickAccessDrag.type, .fileURL], isTargeted: nil) { providers, point in
+            dropQuickAccess(providers, beside: item.id, after: point.y >= 13)
+        }
+        .contextMenu {
+            ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.quickAccessMenu(item))
+        }
+        .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.quickAccessMenu(item)) })
+    }
+
+    @ViewBuilder private func quickAccessLabel(_ item: QuickAccessItem) -> some View {
+        switch item.destination {
+        case .recentFiles:
+            row(item.name, icon: item.icon, selected: browser.pane.isRecentFiles) {
+                browser.showRecentFiles()
+            }.help("从 Spotlight 读取最近使用的文件")
+        case .pin(let pin):
+            locationRow(pin, icon: item.icon)
+        case .standardDirectory(let url):
+            row(item.name, icon: item.icon, selected: browser.pane.directory?.path == url.path) {
+                browser.go(url)
+            }
+            .help(url.path)
+        }
+    }
+
+    private func chooseQuickAccessFolder() {
+        browser.library.chooseQuickAccessFolder(startingAt: browser.pane.directory)
+    }
+
+    private func dropQuickAccess(_ providers: [NSItemProvider], beside target: String?, after: Bool) -> Bool {
+        let library = browser.library
+        let folders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        if folders.isEmpty {
+            guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(QuickAccessDrag.type.identifier) }) else {
+                return false
+            }
+            provider.loadDataRepresentation(forTypeIdentifier: QuickAccessDrag.type.identifier) { data, _ in
+                guard let data, let payload = String(data: data, encoding: .utf8),
+                      payload.hasPrefix(QuickAccessDrag.prefix) else { return }
+                let id = String(payload.dropFirst(QuickAccessDrag.prefix.count))
+                Task { @MainActor in library.moveQuickAccess(id, beside: target, after: after) }
+            }
+            return true
+        }
+        let loads = DispatchGroup()
+        var dropped: [Int: URL] = [:]
+        for (index, provider) in folders.enumerated() {
+            loads.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                Task { @MainActor in
+                    dropped[index] = url
+                    loads.leave()
+                }
+            }
+        }
+        loads.notify(queue: .main) {
+            let urls = folders.indices.compactMap { dropped[$0] }
+            for url in after && target != nil ? Array(urls.reversed()) : urls {
+                library.addQuickAccessFolder(url, beside: target, after: after)
+            }
+        }
+        return true
+    }
+
+    @ViewBuilder
+    private var smartFolders: some View {
+        section(SidebarSection.smartFolders.title)
+        ForEach(browser.library.smartFolders) { folder in
+            row(folder.name, icon: "folder.badge.gearshape", selected: browser.pane.smartFolderID == folder.id,
+                detail: folder.root.availableURL == nil ? "离线 · \(folder.root.name)" : nil) {
+                browser.openSmartFolder(folder)
+            }
+            .help(folder.root.url.path)
+            .contextMenu {
+                Button("编辑搜索条件…") { browser.editAdvancedSearch(folder) }
+                Button("移除智能文件夹") { browser.library.smartFolders.removeAll { $0.id == folder.id } }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var directoryTree: some View {
+        section(SidebarSection.directoryTree.title)
+        TreeBranch(url: FileManager.default.homeDirectoryForCurrentUser, treeRoot: true, browser: browser)
+        ForEach(browser.library.knownVolumes) { volume in
+            if let root = volume.availableURL {
+                TreeBranch(url: root, title: volume.volume?.name ?? volume.name, browser: browser)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var locations: some View {
+        section(SidebarSection.locations.title)
+        ForEach(browser.library.knownVolumes) { volume in
+            locationRow(volume, title: volume.volume?.name ?? volume.name, icon: "externaldrive")
+                .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.volumeMenu(volume)) }
+                .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.volumeMenu(volume)) })
+        }
+    }
+
+    @ViewBuilder
     private var remoteLocations: some View {
         HStack {
-            section("远程位置")
+            section(SidebarSection.remote.title)
             Spacer()
             Button("远程连接设置", systemImage: "plus") { editRemote(nil) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).padding(.top, 9)
@@ -138,7 +269,7 @@ struct Sidebar: View {
 
     @ViewBuilder
     private var resourceLibraries: some View {
-        section("项目资料库")
+        section(SidebarSection.libraries.title)
         ForEach(browser.library.resourceLibraries) { library in
             row(library.name, icon: "books.vertical", selected: browser.pane.resourceLibraryID == library.id) {
                 browser.openResourceLibrary(library)
@@ -150,17 +281,21 @@ struct Sidebar: View {
     }
 
     @ViewBuilder
-    private var systemLocations: some View {
+    private var networkVolumes: some View {
         if !browser.library.networkVolumes.isEmpty {
-            section("网络卷")
+            section(SidebarSection.network.title)
             ForEach(browser.library.networkVolumes) { volume in
                 locationRow(volume, title: volume.volume?.name ?? volume.name, icon: "network")
                     .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.volumeMenu(volume, network: true)) }
                     .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.volumeMenu(volume, network: true)) })
             }
         }
+    }
+
+    @ViewBuilder
+    private var cloudLocations: some View {
         if !browser.library.cloudLocations.isEmpty {
-            section("云目录")
+            section(SidebarSection.cloud.title)
             ForEach(browser.library.cloudLocations) { folder in
                 locationRow(folder, title: folder.url.path == CloudLocations.iCloudDrive.path ? "iCloud Drive" : folder.name,
                             icon: "icloud")
@@ -184,17 +319,16 @@ struct Sidebar: View {
                     if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 }
             } icon: {
-                Image(systemName: icon).foregroundStyle(selected ? Color.accentColor : .secondary)
+                Image(systemName: icon).foregroundStyle(selected ? theme.accentColor : .secondary)
                     .frame(width: 16)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8).padding(.vertical, 5)
             .contentShape(Rectangle())
-            .background(selected ? Color.accentColor.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .background(selected ? theme.selectionColor() : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .focusable()
-        .modifier(SidebarInitialFocus(active: title == "主页", focus: $navigationFocused))
         .onKeyPress(.rightArrow) { browser.focus(.files); return .handled }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -227,13 +361,39 @@ extension Browser {
         return directoryNodeCommands(url, in: pane)
     }
 
-    func pinMenu(_ pin: LocationReference) -> MenuParts {
-        var parts = locationMenu(pin)
+    var quickAccessControls: MenuParts {
+        let add = FileCommand(title: "增加文件夹…", icon: "folder.badge.plus", key: "addQuickAccess") {
+            self.library.chooseQuickAccessFolder(startingAt: self.pane.directory)
+        }
+        let restore = library.quickAccessItems.filter(library.isQuickAccessHidden).map { item in
+            FileCommand(title: "取消隐藏「\(item.name)」", icon: "eye", key: "showQuickAccess." + item.id) {
+                self.library.setQuickAccessHidden(false, item: item)
+            }
+        }
+        return MenuParts(primary: [add] + restore)
+    }
+
+    func quickAccessMenu(_ item: QuickAccessItem) -> MenuParts {
+        var parts: MenuParts
+        switch item.destination {
+        case .recentFiles: parts = MenuParts(primary: [])
+        case .pin(let pin): parts = locationMenu(pin)
+        case .standardDirectory(let url): parts = directoryNodeCommands(url, in: pane)
+        }
+        let up = library.quickAccessNeighbor(of: item.id, offset: -1)
+        let down = library.quickAccessNeighbor(of: item.id, offset: 1)
         parts.last = [
-            FileCommand(title: "上移", icon: "arrow.up", key: "up", reason: canMovePin(pin, by: -1) ? nil : "已在最前") { self.movePin(pin, by: -1) },
-            FileCommand(title: "下移", icon: "arrow.down", key: "down", reason: canMovePin(pin, by: 1) ? nil : "已在最后") { self.movePin(pin, by: 1) },
-            FileCommand(title: "取消固定", icon: "pin.slash", key: "unpin") { self.library.pins.removeAll { $0.id == pin.id } }
-        ]
+            FileCommand(title: "上移", icon: "arrow.up", key: "up", reason: up == nil ? "已在最前" : nil) {
+                if let up { self.library.moveQuickAccess(item.id, beside: up, after: false) }
+            },
+            FileCommand(title: "下移", icon: "arrow.down", key: "down", reason: down == nil ? "已在最后" : nil) {
+                if let down { self.library.moveQuickAccess(item.id, beside: down, after: true) }
+            },
+            FileCommand(title: item.pin == nil ? "隐藏" : "移除", icon: item.pin == nil ? "eye.slash" : "pin.slash", key: "unpin") {
+                if let pin = item.pin { self.library.removeQuickAccessFolder(pin) }
+                else { self.library.setQuickAccessHidden(true, item: item) }
+            }
+        ] + quickAccessControls.primary
         return parts
     }
 
@@ -254,16 +414,6 @@ extension Browser {
             }
         }
         return parts
-    }
-
-    private func canMovePin(_ pin: LocationReference, by delta: Int) -> Bool {
-        guard let index = self.library.pins.firstIndex(where: { $0.id == pin.id }) else { return false }
-        return self.library.pins.indices.contains(index + delta)
-    }
-
-    private func movePin(_ pin: LocationReference, by delta: Int) {
-        guard canMovePin(pin, by: delta), let index = self.library.pins.firstIndex(where: { $0.id == pin.id }) else { return }
-        self.library.pins.swapAt(index, index + delta)
     }
 
     private func eject(_ reference: FileReference) {
@@ -363,14 +513,5 @@ private struct TreeBranch: View {
         let expanded: Bool
         let hidden: Bool
         let revision: Int
-    }
-}
-
-private struct SidebarInitialFocus: ViewModifier {
-    let active: Bool
-    let focus: FocusState<Bool>.Binding
-
-    func body(content: Content) -> some View {
-        if active { content.focused(focus) } else { content }
     }
 }

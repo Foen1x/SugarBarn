@@ -8,6 +8,7 @@ struct PermissionRequest: Identifiable {
 
 struct MetadataInspector: View {
     let browser: Browser
+    @Environment(\.appTheme) private var theme
     @State private var metadata: SelectionMetadata?
     @State private var loadedSelection: InspectorSelection?
     @State private var loadedReferences: [FileReference] = []
@@ -51,6 +52,7 @@ struct MetadataInspector: View {
             }
             .padding(14)
         }
+        .background(theme.palette == nil ? Color.clear : theme.controlColor)
         .inspectorColumnWidth(min: 225, ideal: 275, max: 395)
         .task(id: selection) {
             let selection = selection

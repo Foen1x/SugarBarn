@@ -8,10 +8,11 @@ public struct SSHLaunchOptions: Sendable {
     public var controlSocket: URL?
     public var resolvedEndpoint: SSHResolvedEndpoint?
     public var configurationFile: URL?
+    public var proxy: SSHProxyRoute?
 
     public init(knownHosts: URL? = nil, acceptNewHostThroughAskPass: Bool = false, askPassExecutable: URL? = nil,
                 askPassSocket: String? = nil, controlSocket: URL? = nil, resolvedEndpoint: SSHResolvedEndpoint? = nil,
-                configurationFile: URL? = nil) {
+                configurationFile: URL? = nil, proxy: SSHProxyRoute? = nil) {
         self.knownHosts = knownHosts
         self.acceptNewHostThroughAskPass = acceptNewHostThroughAskPass
         self.askPassExecutable = askPassExecutable
@@ -19,6 +20,7 @@ public struct SSHLaunchOptions: Sendable {
         self.controlSocket = controlSocket
         self.resolvedEndpoint = resolvedEndpoint
         self.configurationFile = configurationFile
+        self.proxy = proxy
     }
 }
 
@@ -227,7 +229,12 @@ public extension SSHConnection {
             args += ["-o", "UserKnownHostsFile=\"" + known.path.replacingOccurrences(of: "\"", with: "\\\"") + "\"",
                      "-o", "GlobalKnownHostsFile=/dev/null", "-o", "KnownHostsCommand=none"]
         }
-        if let socket = options.controlSocket {
+        if let proxy = options.proxy {
+            guard let endpoint = options.resolvedEndpoint else { throw FileProblem("缺少代理目标地址。") }
+            guard endpoint.proxyJump == nil else { throw FileProblem("此 SSH 别名配置了 ProxyJump。请为应用代理使用单独的连接配置。") }
+            args += ["-o", "ProxyCommand=" + (try proxy.command(endpoint: endpoint))]
+        }
+        if let socket = options.controlSocket, options.proxy == nil {
             args += ["-o", "ControlPath=" + socket.path, "-o", "ControlMaster=auto", "-o", "ControlPersist=60"]
         } else {
             args += ["-o", "ControlPath=none", "-o", "ControlMaster=no"]

@@ -29,6 +29,7 @@ public final class SSHAskPassBroker: @unchecked Sendable {
     private let keyPath: String?
     private let keyPassphrase: String?
     private var hostQuestion: SSHHostChallenge?
+    private var proxyCredentials: (token: String, password: String)?
     public let socket: String
 
     public var challenge: SSHHostChallenge? { lock.withLock { hostQuestion } }
@@ -74,6 +75,12 @@ public final class SSHAskPassBroker: @unchecked Sendable {
 
     deinit { listener.cancel() }
 
+    public func setProxyPassword(_ password: String) -> String {
+        let token = UUID().uuidString
+        lock.withLock { proxyCredentials = (token, password) }
+        return token
+    }
+
     public static func ask(at path: String, prompt: String) throws -> Data {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw FileProblem("无法打开 SSH 认证通道。") }
@@ -93,6 +100,10 @@ public final class SSHAskPassBroker: @unchecked Sendable {
         defer { close(fd) }
         Self.configureTimeout(fd)
         guard let data = try? Self.read(from: fd), let prompt = String(data: data, encoding: .utf8) else { return }
+        if let secret = lock.withLock({ proxyCredentials.flatMap { $0.token == prompt ? $0.password : nil } }) {
+            try? Self.write(Data(secret.utf8), to: fd)
+            return
+        }
         if let challenge = SSHHostChallenge.parse(prompt) {
             lock.withLock { hostQuestion = challenge }
             if approval == challenge { try? Self.write(Data("yes".utf8), to: fd) }

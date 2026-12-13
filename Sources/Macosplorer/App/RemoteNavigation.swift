@@ -4,7 +4,7 @@ import Foundation
 struct RemotePairingRequest: Identifiable {
     enum Choice {
         case mappings([RemoteMapping], local: URL, tabID: UUID, sourcePaneID: UUID)
-        case address([RemoteMapping], RemotePath, paneID: UUID)
+        case address([RemoteMapping], RemotePath, paneID: UUID, navigation: Int)
         case missing(RemoteMapping, wanted: RemotePath, parent: RemotePath, tabID: UUID, sourcePaneID: UUID, writeRestriction: String?)
         case localMissing(URL, parent: FileReference, root: FileReference, mapping: RemoteMapping, source: RemoteLocation,
                           tabID: UUID, sourcePaneID: UUID)
@@ -36,56 +36,67 @@ extension Browser {
     }
 
     func openRemoteMapping(_ mapping: RemoteMapping, inNewTab: Bool = false) {
-        if inNewTab { openTab(nil) }
-        navigateRemote(RemoteLocation(mappingID: mapping.id, path: mapping.remoteRoot), directly: true)
+        let location = RemoteLocation(mappingID: mapping.id, path: mapping.remoteRoot)
+        if inNewTab {
+            RemoteSessions.shared.prepare(mapping, reason: .access)
+            openTab(at: Pane.HistoryLocation(remote: location))
+        } else {
+            navigateRemote(location, directly: true)
+        }
     }
 
-    func handleRemoteAddress(_ input: String) -> Bool {
-        let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    func handleRemoteAddress(_ address: String) async throws -> Bool {
         if address.hasPrefix("/"), let location = pane.remoteLocation {
-            do {
-                let path = try RemotePath(address)
-                guard let mapping = pane.remoteMapping else { throw FileProblem("远程映射已移除。") }
-                navigateRemote(RemoteLocation(mappingID: location.mappingID, path: path,
-                    independent: path.relative(to: mapping.remoteRoot) == nil ? true : nil), directly: true)
-            } catch { showError("无法打开远程地址", error.localizedDescription) }
+            let path = try RemotePath(address)
+            if path == location.path { return true }
+            guard let mapping = pane.remoteMapping else { throw FileProblem("远程映射已移除。") }
+            navigateRemote(RemoteLocation(mappingID: location.mappingID, path: path,
+                independent: path.relative(to: mapping.remoteRoot) == nil ? true : nil), directly: true)
             return true
         }
         guard !address.hasPrefix("/"), !address.hasPrefix("~"),
               address.lowercased().hasPrefix("sftp://") || address.lowercased().hasPrefix("scp://") || address.contains(":/") else { return false }
-        do {
-            let requested = try RemoteAddress(address)
-            let target = pane
-            let candidates = library.remoteMappings.filter(\.enabled)
-            let connections = library.sshConnections
-            Task {
-                let matches = await Task.detached {
-                    candidates.filter { mapping in
-                        guard let connection = connections.first(where: { $0.id == mapping.connectionID }),
-                              let endpoint = try? connection.resolve(cancel: CancellationFlag()) else { return false }
+        let requested = try RemoteAddress(address)
+        let target = pane
+        let navigation = target.scrollRequest
+        let candidates = library.remoteMappings.filter(\.enabled)
+        let connections = library.sshConnections
+        let flag = CancellationFlag()
+        let matches = await withTaskCancellationHandler {
+            await Task.detached {
+                let connectionIDs = Set(candidates.map(\.connectionID))
+                let matchingIDs = Set(connections.filter { connection in
+                    guard !flag.isCancelled, connectionIDs.contains(connection.id),
+                          let endpoint = try? connection.resolve(cancel: flag) else { return false }
                         return requested.matches(connection: connection, endpoint: endpoint)
-                    }
-                }.value
-                guard !matches.isEmpty else {
-                    showError("找不到可用的远程映射", "请在「设置 → 远程位置」保存包含该地址的映射。")
-                    return
-                }
-                let contained = matches.filter { requested.path.relative(to: $0.remoteRoot) != nil }
-                let depth = contained.map { $0.remoteRoot.components.count }.max()
-                let nearest = depth.map { maxDepth in contained.filter { $0.remoteRoot.components.count == maxDepth } } ?? matches
-                if nearest.count == 1, let mapping = nearest.first {
-                    self.openRemoteAddress(requested.path, mapping: mapping, paneID: target.id)
-                } else {
-                    self.remotePairingRequest = RemotePairingRequest(choice: .address(nearest, requested.path, paneID: target.id))
-                }
+                }.map(\.id))
+                return candidates.filter { matchingIDs.contains($0.connectionID) }
+            }.value
+        } onCancel: { flag.cancel() }
+        try Task.checkCancellation()
+        guard pane === target, target.scrollRequest == navigation else { throw CancellationError() }
+        let current = matches.filter { mapping in
+            library.remoteMappings.contains(mapping) && connections.contains { connection in
+                connection.id == mapping.connectionID && library.sshConnections.contains(connection)
             }
-        } catch { showError("无法打开远程地址", error.localizedDescription) }
+        }
+        guard !current.isEmpty else { throw FileProblem("找不到可用的远程映射，请在「设置 → 远程位置」检查配置。") }
+        let contained = current.filter { requested.path.relative(to: $0.remoteRoot) != nil }
+        let depth = contained.map { $0.remoteRoot.components.count }.max()
+        let nearest = depth.map { maxDepth in contained.filter { $0.remoteRoot.components.count == maxDepth } } ?? current
+        if nearest.count == 1, let mapping = nearest.first {
+            openRemoteAddress(requested.path, mapping: mapping, paneID: target.id, navigation: navigation)
+        } else {
+            remotePairingRequest = RemotePairingRequest(choice: .address(nearest, requested.path, paneID: target.id, navigation: navigation))
+        }
         return true
     }
 
-    func openRemoteAddress(_ path: RemotePath, mapping: RemoteMapping, paneID: UUID) {
-        guard library.remoteMappings.contains(mapping), let target = tabs.lazy.flatMap({ [$0.left, $0.right].compactMap { $0 } })
-            .first(where: { $0.id == paneID }) else { return }
+    func openRemoteAddress(_ path: RemotePath, mapping: RemoteMapping, paneID: UUID, navigation: Int? = nil) {
+        guard mapping.enabled, library.remoteMappings.contains(mapping),
+              let target = tabs.lazy.flatMap({ [$0.left, $0.right].compactMap { $0 } }).first(where: { $0.id == paneID }),
+              navigation == nil || (pane === target && target.scrollRequest == navigation),
+              target.remoteLocation?.mappingID != mapping.id || target.remoteLocation?.path != path else { return }
         navigateRemote(RemoteLocation(mappingID: mapping.id, path: path,
                                       independent: path.relative(to: mapping.remoteRoot) == nil ? true : nil), in: target, directly: true)
     }

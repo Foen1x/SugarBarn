@@ -71,14 +71,16 @@ extension Browser {
 extension Pane {
     var viewSnapshot: PaneViewSnapshot {
         PaneViewSnapshot(mode: viewMode, sort: sort, ascending: ascending, grouping: grouping,
-                         visibleColumns: visibleColumns, widths: columnWidths)
+                         visibleColumns: visibleColumns, widths: columnWidths, usesDefaultColumns: columnOverride == nil,
+                         sortsByRecentAccess: isRecentFiles ? sortsByRecentAccess : nil)
     }
 
     func restoreView(_ snapshot: PaneViewSnapshot) {
         viewMode = snapshot.mode
-        setSort(snapshot.sort, ascending: snapshot.ascending)
+        setSort(snapshot.sort, ascending: snapshot.ascending, byRecentAccess: snapshot.sortsByRecentAccess ?? true)
         setGrouping(snapshot.grouping)
-        visibleColumns = snapshot.visibleColumns.intersection(DetailColumn.optionalColumns)
+        let inherits = snapshot.usesDefaultColumns ?? (snapshot.visibleColumns == DetailColumn.defaultColumns)
+        columnOverride = inherits ? nil : snapshot.visibleColumns.intersection(DetailColumn.optionalColumns)
         columnWidths = snapshot.widths.filter { $0.value.isFinite && $0.value > 0 }
     }
 }

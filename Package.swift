@@ -16,7 +16,8 @@ let package = Package(
         .target(name: "FileCore", dependencies: ["CLibArchive"]),
         .executableTarget(
             name: "Macosplorer",
-            dependencies: ["FileCore", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: ["FileCore", .product(name: "SwiftTerm", package: "SwiftTerm")],
+            resources: [.copy("Resources/AppIcons"), .copy("Resources/FileIconThemes")]
         ),
         .executableTarget(name: "MacosplorerAskPass", dependencies: ["FileCore"]),
         .testTarget(name: "FileCoreTests", dependencies: ["FileCore"]),

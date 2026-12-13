@@ -197,6 +197,9 @@ struct MenuEditor: View {
 }
 
 func menuCommandName(_ id: String) -> String {
+    if id.hasPrefix("column."), let column = DetailColumn(rawValue: String(id.dropFirst("column.".count))) {
+        return column.title + "列"
+    }
     let names: [String: String] = [
         "open": "打开", "preview": "快速查看", "path": "复制路径", "collect": "加入暂存区", "rename": "重命名",
         "openWith": "选择打开方式…", "copy": "复制", "cut": "剪切", "share": "共享…", "inspector": "检查器",
@@ -213,7 +216,9 @@ func menuCommandName(_ id: String) -> String {
         "removeStack": "移出暂存区", "duplicateTab": "复制标签", "windowTab": "移动到新窗口", "closeOthers": "关闭其他标签",
         "closeTab": "关闭标签", "resetColumns": "恢复列宽", "sort.name": "按名称排序", "sort.type": "按类型排序",
         "sort.size": "按大小排序", "sort.modified": "按修改时间排序", "sort.location": "按所在目录排序",
-        "column.type": "类型列", "column.size": "大小列", "column.modified": "修改时间列",
+        "defaultColumns": "使用默认显示列",
+        "download": "下载到本机…", "upload": "上传到此目录…", "scpAddress": "复制 SCP 地址",
+        "sftpAddress": "复制 SFTP URL",
         "group.none": "不分组", "group.type": "按类型分组"
     ]
     return names[id] ?? id

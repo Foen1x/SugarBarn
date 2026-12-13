@@ -1,0 +1,8 @@
+{
+  "formatVersion": 1,
+  "id": "symbols",
+  "title": "Symbols",
+  "author": "Miguel Solorio",
+  "version": "0.0.26",
+  "source": "https://github.com/miguelsolorio/vscode-symbols"
+}

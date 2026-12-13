@@ -11,6 +11,7 @@ struct Workspace: View {
     let movedTab: UUID?
     @StateObject private var model = WorkspaceBrowser()
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.appTheme) private var theme
     private var browser: Browser { model.browser }
     private var sideModules: [WorkspaceModule] { browser.visibleWorkspaceModules(in: .right) }
     private var bottomModules: [WorkspaceModule] { browser.visibleWorkspaceModules(in: .bottom) }
@@ -27,14 +28,48 @@ struct Workspace: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            tabBar
+            Divider()
+            workspaceContent
+        }
+        .frame(minWidth: contentMinimumWidth + 175, minHeight: windowMinimumHeight)
+        .background(theme.windowColor)
+        .ignoresSafeArea(.container, edges: .top)
+        .focusedSceneValue(\.browser, browser)
+        .task {
+            RemoteMounts.shared.refresh(browser.library.remoteMappings)
+            RemoteSessions.shared.start()
+            RemoteSessions.shared.restoreWorkspace(browser.workspaceID)
+        }
+        .task(id: movedTab) { browser.acceptMovedTab(movedTab) }
+        .onChange(of: browser.library.remoteMappings) { previous, current in
+            browser.refreshRemoteRoots(from: previous, to: current)
+        }
+        .onChange(of: browser.library.resourceLibraries) { _, _ in browser.refreshResourceLibraries() }
+        .onChange(of: browser.library.volumeRevision) { _, _ in
+            browser.refreshVolumes()
+            RemoteMounts.shared.refresh(browser.library.remoteMappings)
+        }
+        .onChange(of: browser.settings.hidden) { _, _ in browser.updateHidden() }
+        .onChange(of: browser.operations.revision) { _, _ in browser.refreshAll() }
+        .background(WindowLifecycle(browser: browser, openWindow: openWindow))
+        .inspector(isPresented: Binding(get: { browser.showingInspector }, set: { browser.showingInspector = $0 })) {
+            MetadataInspector(browser: browser)
+        }
+        .modifier(WorkspaceSheets(browser: browser))
+    }
+
+    private var workspaceContent: some View {
         HSplitView {
             Sidebar(browser: browser)
                 .frame(minWidth: 170, idealWidth: 210, maxWidth: 310, maxHeight: .infinity)
             VStack(spacing: 0) {
-                tabBar
-                Divider()
-                NavigationBar(browser: browser)
-                CommandBar(browser: browser)
+                VStack(spacing: 0) {
+                    NavigationBar(browser: browser)
+                    CommandBar(browser: browser)
+                }
+                .background(theme.palette == nil ? Color.clear : theme.windowColor)
                 Divider()
                 VSplitView {
                     if sideModules.isEmpty {
@@ -68,58 +103,76 @@ struct Workspace: View {
             .frame(minWidth: contentMinimumWidth, maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
         }
-        .frame(minWidth: contentMinimumWidth + 175, minHeight: windowMinimumHeight)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .focusedSceneValue(\.browser, browser)
-        .task {
-            RemoteMounts.shared.refresh(browser.library.remoteMappings)
-            RemoteSessions.shared.start()
-            RemoteSessions.shared.restoreWorkspace(browser.workspaceID)
-        }
-        .task(id: movedTab) { browser.acceptMovedTab(movedTab) }
-        .onChange(of: browser.library.remoteMappings) { previous, current in
-            browser.refreshRemoteRoots(from: previous, to: current)
-        }
-        .onChange(of: browser.library.resourceLibraries) { _, _ in browser.refreshResourceLibraries() }
-        .onChange(of: browser.library.volumeRevision) { _, _ in
-            browser.refreshVolumes()
-            RemoteMounts.shared.refresh(browser.library.remoteMappings)
-        }
-        .onChange(of: browser.settings.hidden) { _, _ in browser.updateHidden() }
-        .onChange(of: browser.operations.revision) { _, _ in browser.refreshAll() }
-        .background(WindowLifecycle(browser: browser))
-        .inspector(isPresented: Binding(get: { browser.showingInspector }, set: { browser.showingInspector = $0 })) {
-            MetadataInspector(browser: browser)
-        }
-        .modifier(WorkspaceSheets(browser: browser))
     }
 
     private var tabBar: some View {
         HStack(spacing: 5) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 4) {
-                    ForEach(browser.tabs) { tab in
-                        HStack(spacing: 4) {
-                            TabDropTarget(browser: browser, tab: tab)
-                                .frame(width: min(150, max(58, CGFloat(tab.label.count) * 9 + 24)), height: 20)
-                            Button("关闭 \(tab.label)", systemImage: "xmark") { browser.closeTab(tab) }
-                                .labelStyle(.iconOnly).font(.system(size: 9)).buttonStyle(.plain)
+            Text("Macosplorer")
+                .font(.callout.weight(.semibold))
+                .fixedSize()
+                .padding(.leading, 74)
+                .padding(.trailing, 8)
+                .frame(maxHeight: .infinity)
+                .overlay { WindowDragRegion(onDoubleClick: browser.toggleWindowMaximized).accessibilityHidden(true) }
+            GeometryReader { bounds in
+                let usedWidth = browser.tabs.reduce(CGFloat.zero) { $0 + tabLabelWidth($1) + 42 } - 4
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            HStack(spacing: 4) {
+                                ForEach(browser.tabs) { tab in tabItem(tab).id(tab.id) }
+                            }
+                            if bounds.size.width > usedWidth {
+                                WindowDragRegion(onDoubleClick: browser.toggleWindowMaximized)
+                                    .frame(width: bounds.size.width - usedWidth, height: 32)
+                                    .accessibilityHidden(true)
+                            }
                         }
-                        .padding(.vertical, 6).padding(.horizontal, 8)
-                        .background(tab.id == browser.activeID ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor).opacity(0.6),
-                                    in: RoundedRectangle(cornerRadius: 5))
-                        .contextMenu { ConfiguredMenuActions(browser: browser, object: .tab, defaults: browser.tabCommands(tab, open: openWindow)) }
-                        .modifier(KeyboardContextMenu { browser.configuredMenu(.tab, defaults: browser.tabCommands(tab, open: openWindow)) })
                     }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: browser.activeID, initial: true) { _, id in proxy.scrollTo(id) }
                 }
             }
-            .scrollIndicators(.hidden)
-            .defaultScrollAnchor(.trailing)
             Button("新建标签", systemImage: "plus") { browser.newTab() }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).help("新建标签 ⌘T")
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .help("新建标签 \(browser.settings.shortcut(for: "newTab").label)")
         }
-        .padding(.horizontal, 10).frame(height: 38)
-        .background(.bar)
+        .padding(.trailing, 10).frame(height: 32)
+        .background(theme.chromeBackground)
+    }
+
+    private func tabLabelWidth(_ tab: BrowserTab) -> CGFloat {
+        min(150, max(58, CGFloat(tab.label.count) * 9 + 24))
+    }
+
+    private func tabItem(_ tab: BrowserTab) -> some View {
+        HStack(spacing: 4) {
+            TabDropTarget(browser: browser, tab: tab).frame(width: tabLabelWidth(tab), height: 20)
+            Button("关闭 \(tab.label)", systemImage: "xmark") { browser.closeTab(tab) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(TabCloseStyle())
+                .help("关闭标签")
+        }
+        .padding(.vertical, 2).padding(.leading, 8).padding(.trailing, 2)
+        .background(tab.id == browser.activeID ? theme.selectionColor(fallbackOpacity: 0.14) : theme.controlColor.opacity(0.6),
+                    in: RoundedRectangle(cornerRadius: 5))
+        .contextMenu { ConfiguredMenuActions(browser: browser, object: .tab, defaults: browser.tabCommands(tab, open: openWindow)) }
+        .modifier(KeyboardContextMenu { browser.configuredMenu(.tab, defaults: browser.tabCommands(tab, open: openWindow)) })
+    }
+
+    private struct TabCloseStyle: ButtonStyle {
+        @State private var hovering = false
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(hovering ? .primary : .secondary)
+                .frame(width: 24, height: 24)
+                .background(.primary.opacity(configuration.isPressed ? 0.15 : hovering ? 0.08 : 0),
+                            in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        }
     }
 
     @ViewBuilder
@@ -142,7 +195,7 @@ struct Workspace: View {
             Text("\(count) 项 · 已选 \(selectedCount) 项").monospacedDigit()
                 .accessibilityLabel("\(browser.tab.split ? browser.tab.onRight ? "右窗格" : "左窗格" : "文件列表")，\(count) 项，已选 \(selectedCount) 项")
             if let drag = browser.dragMessage {
-                Label(drag, systemImage: "arrow.down.to.line").foregroundStyle(Color.accentColor)
+                Label(drag, systemImage: "arrow.down.to.line").foregroundStyle(theme.accentColor)
             } else if let notice = browser.operations.notice {
                 Text(notice.title).lineLimit(1).help(notice.title)
                 if let url = notice.location {
@@ -162,7 +215,7 @@ struct Workspace: View {
                 .help("暂存区 · \(browser.operations.stack.count) 项")
             Button("终端", systemImage: "terminal") { browser.showTerminal() }
                 .disabled(pane.directory == nil && pane.remoteLocation == nil && browser.terminal == nil)
-                .help("显示或收起终端 \(browser.settings.terminalShortcut.rawValue)")
+                .help("显示或收起终端 \(browser.settings.shortcut(for: "terminal").label)")
             let taskCount = browser.operations.jobs.filter { $0.running || $0.scheduled || $0.failed > 0 }.count
                 + RemoteTransfers.shared.items.count { $0.needsWork }
             Button(taskCount > 0 ? "任务 \(taskCount)" : "任务中心", systemImage: "list.bullet.rectangle") {
@@ -170,7 +223,28 @@ struct Workspace: View {
             }
         }
         .font(.caption).buttonStyle(.borderless).padding(.horizontal, 9).frame(height: 30)
-        .background(.bar)
+        .background(theme.chromeBackground)
+    }
+}
+
+private struct WindowDragRegion: NSViewRepresentable {
+    let onDoubleClick: () -> Void
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+
+    func updateNSView(_ nsView: DragView, context: Context) {
+        nsView.onDoubleClick = onDoubleClick
+    }
+
+    final class DragView: NSView {
+        var onDoubleClick: (() -> Void)?
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 { onDoubleClick?() }
+            else { window?.performDrag(with: event) }
+        }
     }
 }
 
@@ -224,13 +298,14 @@ private struct PaneContainer: View {
     let browser: Browser
     let pane: Pane
     let position: String
+    @Environment(\.appTheme) private var theme
 
     private var active: Bool { browser.pane.id == pane.id }
     var body: some View {
         VStack(spacing: 0) {
             if browser.tab.split {
                 HStack(spacing: 7) {
-                    Circle().fill(active ? Color.accentColor : .secondary.opacity(0.3)).frame(width: 6, height: 6)
+                    Circle().fill(active ? theme.detailColor : .secondary.opacity(0.3)).frame(width: 6, height: 6)
                     Text(pane.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     Text(pane.remoteLocation?.path.absolute ?? pane.directory?.path ?? pane.location?.url.path ?? "").font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
@@ -239,7 +314,7 @@ private struct PaneContainer: View {
                 .padding(.horizontal, 9).frame(height: 29).contentShape(Rectangle())
                 .onTapGesture { browser.activate(pane); browser.focusOrReport(.files) }
                 .help(pane.directory?.path ?? "主页")
-                .background(active ? Color.accentColor.opacity(0.10) : Color(nsColor: .controlBackgroundColor))
+                .background(active ? theme.selectionColor(fallbackOpacity: 0.10) : theme.controlColor)
                 .accessibilityLabel("\(position)，\(active ? "活动" : "非活动")，\(pane.location?.name ?? "主页")")
                 Divider()
             }
@@ -250,14 +325,15 @@ private struct PaneContainer: View {
             } else { listing }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(theme.surfaceColor)
         .overlay {
             if active && browser.tab.split {
-                Rectangle().strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 1).allowsHitTesting(false)
+                Rectangle().strokeBorder(theme.accentColor.opacity(0.75), lineWidth: 1).allowsHitTesting(false)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(position + (active ? "，活动窗格" : ""))
+        .onChange(of: browser.settings.cachesFolderSizes) { _, _ in pane.folderSizeDidChange() }
     }
 
     private var listing: some View {
@@ -305,11 +381,15 @@ private struct PaneContainer: View {
                 FileSurface(browser: browser, pane: pane, entries: pane.rows, selection: pane.selection,
                             extensions: browser.settings.extensions, checkboxes: browser.settings.checkboxes,
                             search: pane.showsSource, sort: pane.sort, ascending: pane.ascending, visibleColumns: pane.visibleColumns,
+                            sortsByRecentAccess: pane.sortsByRecentAccess,
                             columnWidths: pane.columnWidths,
                             grouping: pane.grouping,
                             renameRequest: pane.renameRequest, focusRequest: pane.focusRequest,
                             revealSelection: pane.revealSelection, scrollRequest: pane.scrollRequest,
-                            marked: FileClipboard.shared.cutPaths.filter { FileClipboard.shared.marked(URL(fileURLWithPath: $0)) })
+                            marked: FileClipboard.shared.cutPaths.filter { FileClipboard.shared.marked(URL(fileURLWithPath: $0)) },
+                            folderSizesEnabled: browser.settings.cachesFolderSizes == true, listingRevision: pane.listingRevision,
+                            fileIconTheme: browser.selectedFileIconTheme,
+                            fileIconThemeRevision: FileIconThemeStore.shared.revision)
                     .id(SurfaceIdentifier(pane: pane.id, mode: pane.viewMode))
                 if let message = pane.message, pane.rows.isEmpty {
                     VStack(spacing: 9) {
@@ -317,8 +397,12 @@ private struct PaneContainer: View {
                             .font(.system(size: 27)).foregroundStyle(.secondary)
                         Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary).textSelection(.enabled)
                         HStack {
-                            Button(pane.directory == nil ? "检查连接" : "重试") { browser.library.refreshVolumes() }
-                            Button("选择位置授权…") { browser.grantLocation() }
+                            if pane.isRecentFiles {
+                                Button("重试") { pane.reload() }
+                            } else {
+                                Button(pane.directory == nil ? "检查连接" : "重试") { browser.library.refreshVolumes() }
+                                Button("选择位置授权…") { browser.grantLocation() }
+                            }
                         }
                     }.padding()
                 } else if pane.rows.isEmpty && pane.hasSearch && !pane.searching {
@@ -327,7 +411,7 @@ private struct PaneContainer: View {
                         HStack {
                             if pane.advancedSearch != nil {
                                 Button("调整条件…") { browser.editAdvancedSearch(in: pane) }
-                            } else if pane.resourceLibraryID == nil {
+                            } else if !pane.filtersCurrentItemsOnly {
                                 Button(pane.scope == .recursive ? "筛选本层" : "搜索子文件夹") {
                                     pane.applySearch(pane.filter, scope: pane.scope == .recursive ? .current : .recursive)
                                 }
@@ -337,7 +421,10 @@ private struct PaneContainer: View {
                     }.padding()
                 } else if pane.rows.isEmpty && !pane.searching {
                     if pane.loading { ProgressView("正在读取…").controlSize(.small).allowsHitTesting(false) }
-                    else { Text("此文件夹为空").foregroundStyle(.secondary).allowsHitTesting(false) }
+                    else {
+                        Text(pane.isRecentFiles ? "Spotlight 中暂无最近访问的文件" : "此文件夹为空")
+                            .foregroundStyle(.secondary).allowsHitTesting(false)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -351,6 +438,7 @@ private struct PaneContainer: View {
 }
 
 private struct HomePanel: View {
+    @Environment(\.appTheme) private var theme
     let browser: Browser
     let pane: Pane
     var body: some View {
@@ -414,17 +502,19 @@ private struct HomePanel: View {
             }
         }
         .padding(12).frame(minWidth: 176, maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .background(theme.controlColor, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor).opacity(0.5)))
     }
 }
 
 private struct WindowLifecycle: NSViewRepresentable {
     let browser: Browser
+    let openWindow: OpenWindowAction
 
     func makeNSView(context: Context) -> WindowProbe {
         let view = WindowProbe()
         view.browser = browser
+        view.openWindow = openWindow
         return view
     }
 
@@ -432,6 +522,7 @@ private struct WindowLifecycle: NSViewRepresentable {
 
     final class WindowProbe: NSView {
         weak var browser: Browser?
+        var openWindow: OpenWindowAction?
         private var observer: NSObjectProtocol?
         private var keyMonitor: Any?
         override func viewDidMoveToWindow() {
@@ -441,30 +532,24 @@ private struct WindowLifecycle: NSViewRepresentable {
             observer = nil
             keyMonitor = nil
             if let window {
-                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
-                    guard let self, let window, event.window === window, let browser = self.browser else { return event }
-                    let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
-                    let shortcut = browser.settings.terminalShortcut
-                    if flags == shortcut.modifiers, event.charactersIgnoringModifiers?.lowercased() == shortcut.key {
-                        browser.showTerminal()
-                        return nil
+                browser?.window = window
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown, .swipe]) { [weak self, weak window] event in
+                    guard let self, let window, let browser = self.browser,
+                          window.isKeyWindow, (event.window ?? NSApp.keyWindow) === window,
+                          window.attachedSheet == nil else { return event }
+                    switch event.type {
+                    case .otherMouseDown:
+                        guard event.buttonNumber == 3 || event.buttonNumber == 4 else { return event }
+                        return browser.stepHistory(backward: event.buttonNumber == 3) ? nil : event
+                    case .swipe:
+                        guard event.deltaX != 0, abs(event.deltaX) > abs(event.deltaY) else { return event }
+                        return browser.stepHistory(backward: event.deltaX < 0) ? nil : event
+                    case .keyDown:
+                        guard let openWindow = self.openWindow else { return event }
+                        return browser.performShortcut(event, responder: window.firstResponder, openWindow: openWindow) ? nil : event
+                    default:
+                        return event
                     }
-                    if window.firstResponder is DroppableTerminalView { return event }
-                    if !(window.firstResponder is NSTextView),
-                       flags == (browser.settings.keys == .mac ? .command : .control),
-                       event.charactersIgnoringModifiers?.lowercased() == "l" {
-                        browser.focus(.address)
-                        return nil
-                    }
-                    if event.keyCode == 48 && flags == .option && browser.tab.split {
-                        browser.switchPane()
-                        return nil
-                    }
-                    if event.keyCode == 48 && (flags == .control || flags == [.control, .shift]) {
-                        browser.cycleTab(flags.contains(.shift) ? -1 : 1)
-                        return nil
-                    }
-                    return event
                 }
                 observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
                     [weak self] _ in MainActor.assumeIsolated {

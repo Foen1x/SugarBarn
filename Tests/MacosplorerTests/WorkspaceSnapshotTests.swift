@@ -25,6 +25,30 @@ final class WorkspaceSnapshotTests: XCTestCase {
         XCTAssertEqual(table.tableColumn(withIdentifier: .init("modified"))?.width, 148)
     }
 
+    @MainActor
+    func testDetailPreferencesAreInheritedAndPaneOverrideSurvivesSnapshot() throws {
+        let library = Library.shared
+        let original = library.settings
+        defer { library.settings = original }
+        library.settings = try JSONDecoder().decode(Preferences.self, from: Data(
+            #"{"startup":"主页","keys":"Mac","terminalShortcut":"⌃反引号","hidden":false,"extensions":true,"checkboxes":false}"#.utf8
+        ))
+        XCTAssertNil(library.settings.detailColumns)
+        XCTAssertNotEqual(library.settings.cachesFolderSizes, true)
+        XCTAssertTrue(SidebarSection.allCases.allSatisfy { library.settings.showsSidebar($0) })
+
+        let pane = Pane(location: nil, showHidden: false)
+        XCTAssertEqual(pane.visibleColumns, DetailColumn.defaultColumns)
+        library.settings.detailColumns = [.created, .location]
+        XCTAssertEqual(pane.visibleColumns, [.created, .location])
+        pane.visibleColumns = [.tags]
+        let restored = Pane(location: nil, showHidden: false)
+        restored.restoreView(pane.viewSnapshot)
+        XCTAssertEqual(restored.visibleColumns, [.tags])
+        restored.columnOverride = nil
+        XCTAssertEqual(restored.visibleColumns, [.created, .location])
+    }
+
     func testDecodesWorkspaceSavedBeforeViewSettings() throws {
         let data = Data(#"{"tabs":[{"split":false,"onRight":false}],"active":0}"#.utf8)
         let snapshot = try JSONDecoder().decode(WorkspaceSnapshot.self, from: data)

@@ -1,0 +1,125 @@
+{
+  "formatVersion": 1,
+  "themes": [
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "material",
+        "title": "Material Icon Theme",
+        "author": "Material Extensions",
+        "version": "5.41.0",
+        "source": "https://github.com/material-extensions/vscode-material-icon-theme"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/material.macosplorer-theme.zip",
+      "sha256": "e2d5ce4dabb5b981ba2085954c2dd2cfe5d3431fad49ea096f3ca96b43a5516f"
+    },
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "vscode-icons",
+        "title": "vscode-icons",
+        "author": "VSCode Icons Team",
+        "version": "13.0.0",
+        "source": "https://github.com/vscode-icons/vscode-icons"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/vscode-icons.macosplorer-theme.zip",
+      "sha256": "7eb92ef99b9656a2ea7728501bd4f2f6bcf127109bdde55b37f37ca82309f6f4"
+    },
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "ayu",
+        "title": "Ayu",
+        "author": "Ayu Theme contributors",
+        "version": "1.6.0",
+        "source": "https://github.com/ayu-theme/vscode-ayu"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/ayu.macosplorer-theme.zip",
+      "sha256": "7d5dd61cb44c124b5fee772a82558891a3dd8198eda8da2fed909abc79f67ad5"
+    },
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "great-icons",
+        "title": "VSCode Great Icons",
+        "author": "Emmanuel Béziat",
+        "version": "2.1.125",
+        "source": "https://github.com/EmmanuelBeziat/vscode-great-icons"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/great-icons.macosplorer-theme.zip",
+      "sha256": "125a5aac2a152a57909cdb1b0ada422946eebc3b173021cc28a8b79671b1b7ad"
+    },
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "file-icons",
+        "title": "file-icons",
+        "author": "file-icons contributors",
+        "version": "1.1.0",
+        "source": "https://github.com/file-icons/vscode"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/file-icons.macosplorer-theme.zip",
+      "sha256": "67eee073de647e86e22529e15e2eb092342539265e3d5b01b15ae4040211d60d"
+    },
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "icons",
+        "title": "Icons",
+        "author": "Yusif Aliyev and Mhammed Talhaouy",
+        "version": "1.3.0",
+        "source": "https://github.com/yusifaliyevpro/vscode-icons"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/icons.macosplorer-theme.zip",
+      "sha256": "ab16d7c73e963e5bebb298d7527271f8fb1176e8266725d8fa9252489cee9c7a"
+    },
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "symbols",
+        "title": "Symbols",
+        "author": "Miguel Solorio",
+        "version": "0.0.26",
+        "source": "https://github.com/miguelsolorio/vscode-symbols"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/symbols.macosplorer-theme.zip",
+      "sha256": "b9c22d3bc19aa7b9f514ae3a1fc4ed795567acd9cdb4817a5cc400931778e6bd"
+    },
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "catppuccin",
+        "title": "Catppuccin Icons",
+        "author": "Catppuccin contributors",
+        "version": "1.26.0",
+        "source": "https://github.com/catppuccin/vscode-icons"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/catppuccin.macosplorer-theme.zip",
+      "sha256": "18ad432d27c8e414c630a817b898721f9e232bc89de06a6be88c66eba995b7f3"
+    },
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "bearded",
+        "title": "Bearded Icons",
+        "author": "BeardedBear",
+        "version": "1.22.0",
+        "source": "https://github.com/BeardedBear/bearded-icons/tree/a8f1e17bf390788780bbb0a2f5ffa899e62b888c"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/bearded.macosplorer-theme.zip",
+      "sha256": "585c0a013c1efd06297a252eb5e9444f4e566488677c0e09281fdd2e7c60b0c5"
+    },
+    {
+      "manifest": {
+        "formatVersion": 1,
+        "id": "atom-material",
+        "title": "Atom Material Icons",
+        "author": "Elior Boukhobza and Philipp Kief",
+        "version": "2.0.1",
+        "source": "https://github.com/AtomMaterialUI/a-file-icon-vscode"
+      },
+      "download": "https://github.com/Foen1x/macosplorer/releases/download/file-icon-themes/atom-material.macosplorer-theme.zip",
+      "sha256": "21d96d7bc3ee4b42b1f5bd1ae3c4dca280f33b031b6d08eda8fb000cef2a8213"
+    }
+  ]
+}

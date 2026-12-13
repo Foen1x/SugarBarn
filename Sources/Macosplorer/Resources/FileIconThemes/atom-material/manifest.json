@@ -1,0 +1,8 @@
+{
+  "formatVersion": 1,
+  "id": "atom-material",
+  "title": "Atom Material Icons",
+  "author": "Elior Boukhobza and Philipp Kief",
+  "version": "2.0.1",
+  "source": "https://github.com/AtomMaterialUI/a-file-icon-vscode"
+}

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="Macosplorer 目录终端">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#51387d"/><stop offset="1" stop-color="#2c204d"/>
+    </linearGradient>
+    <linearGradient id="outline" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#8c70bd" stop-opacity=".78"/><stop offset="1" stop-color="#8c70bd" stop-opacity=".12"/>
+    </linearGradient>
+  </defs>
+  <rect x="17" y="23" width="222" height="222" rx="50" fill="#0b1026" opacity=".11"/>
+  <rect x="15" y="16" width="226" height="226" rx="51" fill="#0b1026" opacity=".2"/>
+  <rect x="14" y="13" width="228" height="228" rx="52" fill="url(#tile)"/>
+  <rect x="15" y="14" width="226" height="226" rx="51" fill="none" stroke="url(#outline)" stroke-width="1.4"/>
+  <defs>
+      <linearGradient id="folder" x2=".3" y2="1">
+        <stop stop-color="#e9d9ff"/><stop offset="1" stop-color="#9a83e4"/>
+      </linearGradient>
+    </defs>
+    <path d="M47 87a14 14 0 0 1 14-14h32c8 0 12 3 17 9l8 9h78a14 14 0 0 1 14 14v66a17 17 0 0 1-17 17H64a17 17 0 0 1-17-17z" fill="#211333" opacity=".65" transform="translate(0 6)"/>
+    <path d="M47 87a14 14 0 0 1 14-14h32c8 0 12 3 17 9l8 9h78a14 14 0 0 1 14 14v66a17 17 0 0 1-17 17H64a17 17 0 0 1-17-17z" fill="url(#folder)"/>
+    <rect x="58" y="104" width="141" height="73" rx="10" fill="#241b40"/>
+    <path d="M89 122l19 19-19 19" fill="none" stroke="#faf1ff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M131 158h32" stroke="#a7f1d6" stroke-width="10" stroke-linecap="round"/>
+    <path d="M62 87h30" stroke="#fff" stroke-opacity=".58" stroke-width="3" stroke-linecap="round"/>
+</svg>

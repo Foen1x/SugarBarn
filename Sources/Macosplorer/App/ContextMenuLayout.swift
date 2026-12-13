@@ -26,8 +26,8 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
         case .stack: ["locate", "copyTo", "moveTo", "relocate", "removeStack"]
         case .tab: ["duplicateTab", "windowTab", "closeOthers", "closeTab"]
         case .breadcrumb: ["path", "newTab", "terminal"]
-        case .column: ["sort.name", "sort.type", "sort.size", "sort.modified", "sort.location", "group.none", "group.type", "column.type", "column.size",
-                      "column.modified", "resetColumns"]
+        case .column: ["sort.name", "sort.type", "sort.size", "sort.modified", "sort.location", "group.none", "group.type"]
+            + DetailColumn.optionalColumns.map { "column." + $0.rawValue } + ["defaultColumns", "resetColumns"]
         case .remoteFile: ["download", "scpAddress", "sftpAddress", "info", "path", "mountPath", "preview", "rename", "trash"]
         case .remoteFolder: ["open", "download", "scpAddress", "sftpAddress", "info", "terminal", "path", "mountPath", "upload", "rename", "trash"]
         }

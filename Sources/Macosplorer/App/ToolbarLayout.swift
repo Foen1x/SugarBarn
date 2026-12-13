@@ -23,6 +23,7 @@ struct ToolbarLayout: Codable, Equatable {
     enum Style: String, Codable, CaseIterable, Identifiable {
         case icons = "仅图标", labeled = "图标与文字"
         var id: Self { self }
+        var title: String { self == .icons ? "紧凑" : "宽松" }
     }
 
     var style = Style.icons
@@ -33,17 +34,29 @@ struct ToolbarLayout: Codable, Equatable {
                           "sort.name", "sort.type", "sort.size", "sort.modified", "sort.location", "hidden", "inspector", "stack", "pairRemote",
                           "terminal", "systemTerminal", "tasks", "refresh", "currentPath", "pin"]
 
-    static let productDefault = ToolbarLayout(items: [
-        "folder", "copy", "cut", "paste", "rename", "preview", "collect", "trash", "split", "list", "icons", "columns",
-        "refresh", "undo", "terminal", "inspector", "copyAcross", "moveAcross", "compare", "stack", "tasks", "currentPath",
-        "hidden", "compress", "extract", "systemTerminal", "share", "text", "sort.name", "sort.type", "sort.size", "sort.modified", "pin"
-    ].map(ToolbarItem.init))
+    static let productDefault: ToolbarLayout = {
+        let groups = [
+            ["folder"],
+            ["copy", "cut", "paste", "rename", "trash", "undo"],
+            ["list", "icons", "columns", "split", "preview", "inspector", "refresh", "hidden"],
+            ["copyAcross", "moveAcross", "compare"],
+            ["collect", "stack", "tasks", "terminal", "currentPath", "pin"],
+            ["compress", "extract", "systemTerminal", "share", "text"],
+            ["sort.name", "sort.type", "sort.size", "sort.modified"]
+        ]
+        let items = groups.map { $0.map(ToolbarItem.init) }
+            .joined(separator: [ToolbarItem(kind: .separator)])
+        return ToolbarLayout(items: Array(items))
+    }()
 
     func width(of item: ToolbarItem, compressed: Bool = false) -> CGFloat {
         switch item.kind {
-        case .command: item.transfer ? 142 : item.key == "folder" ? (style == .labeled ? 113 : 49) : style == .labeled ? 98 : 32
-        case .separator: compressed ? 1 : 11
-        case .flexibleSpace: compressed ? 0 : 14
+        case .command:
+            if item.transfer { return style == .labeled ? 142 : 60 }
+            if item.key == "folder" { return style == .labeled ? 113 : 78 }
+            return style == .labeled ? 98 : 48
+        case .separator: return compressed ? 1 : 11
+        case .flexibleSpace: return compressed ? 0 : 14
         }
     }
 
@@ -155,6 +168,40 @@ func toolbarCommandName(_ key: String?) -> String {
     case "pairRemote": "打开对应目录"
     case let key?: menuCommandName(key)
     case nil: ""
+    }
+}
+
+func toolbarButtonTitle(_ key: String?, commandTitle: String) -> String {
+    switch key {
+    case "folder": "新建目录"
+    case "text": "新建文件"
+    case "preview": "预览"
+    case "paste": "粘贴"
+    case "hidden": "隐藏项"
+    case "rename": "重命名"
+    case "trash": "废纸篓"
+    case "undo": "撤销"
+    case "split": "双窗格"
+    case "list": "详情"
+    case "icons": "图标"
+    case "columns": "分栏"
+    case "inspector": "信息"
+    case "collect": "暂存文件"
+    case "stack": "暂存区"
+    case "copyAcross", "moveAcross": commandTitle.components(separatedBy: " · ").first ?? commandTitle
+    case "tasks": "任务"
+    case "systemTerminal": "系统终端"
+    case "terminal": "终端"
+    case "currentPath": "复制地址"
+    case "pin": "固定目录"
+    case "compare": "比较目录"
+    case "directorySync": "目录同步"
+    case "sort.name": "按名称"
+    case "sort.type": "按类型"
+    case "sort.size": "按大小"
+    case "sort.modified": "按时间"
+    case "sort.location": "按位置"
+    default: commandTitle.trimmingCharacters(in: CharacterSet(charactersIn: "…"))
     }
 }
 

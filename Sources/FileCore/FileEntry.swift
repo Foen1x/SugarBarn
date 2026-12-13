@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 public struct FileEntry: Identifiable, Hashable, Sendable {
     public static let keys: Set<URLResourceKey> = [
         .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey,
-        .fileSizeKey, .contentModificationDateKey, .contentTypeKey, .isUbiquitousItemKey
+        .fileSizeKey, .totalFileAllocatedSizeKey, .creationDateKey, .contentModificationDateKey,
+        .contentAccessDateKey, .tagNamesKey, .contentTypeKey, .isUbiquitousItemKey
     ]
 
     public let url: URL
@@ -14,7 +15,12 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let isLink: Bool
     public let isAlias: Bool
     public let size: Int
+    public let allocatedSize: Int?
+    public let created: Date?
     public let modified: Date?
+    public let accessed: Date?
+    public let tags: [String]
+    public let contentType: UTType?
     public let type: String
     public let cloudStatus: CloudFileStatus?
     public var id: String { url.path }
@@ -29,7 +35,12 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         isLink = values.isSymbolicLink == true
         isAlias = values.isAliasFile == true
         size = values.fileSize ?? 0
+        allocatedSize = values.totalFileAllocatedSize
+        created = values.creationDate
         modified = values.contentModificationDate
+        accessed = values.contentAccessDate
+        tags = values.tagNames ?? []
+        contentType = values.contentType
         cloudStatus = CloudFileStatus.read(url, ubiquitous: values.isUbiquitousItem == true)
         type = isLink ? "符号链接" : isAlias ? "替身" : values.contentType?.localizedDescription ?? (isDirectory ? "文件夹" : "文件")
     }
@@ -47,14 +58,16 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
 public enum DirectorySort: String, CaseIterable, Codable, Sendable {
     case name = "名称", type = "类型", size = "大小", modified = "修改时间", location = "所在目录"
 
-    public func order(_ entries: [FileEntry], ascending: Bool) -> [FileEntry] {
+    public func order(_ entries: [FileEntry], ascending: Bool, folderSizes: [String: Int64] = [:]) -> [FileEntry] {
         entries.sorted { left, right in
             let result: ComparisonResult
             switch self {
             case .name: result = left.name.localizedStandardCompare(right.name)
             case .type: result = left.type.localizedStandardCompare(right.type)
             case .size:
-                result = left.size == right.size ? .orderedSame : left.size < right.size ? .orderedAscending : .orderedDescending
+                let leftBytes = folderSizes[left.id] ?? Int64(left.size)
+                let rightBytes = folderSizes[right.id] ?? Int64(right.size)
+                result = leftBytes == rightBytes ? .orderedSame : leftBytes < rightBytes ? .orderedAscending : .orderedDescending
             case .modified:
                 result = (left.modified ?? .distantPast).compare(right.modified ?? .distantPast)
             case .location:

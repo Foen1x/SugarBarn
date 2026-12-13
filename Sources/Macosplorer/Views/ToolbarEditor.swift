@@ -19,7 +19,7 @@ struct ToolbarEditor: View {
             Text("自定工具栏").font(.title2)
             HStack {
                 Picker("按钮样式", selection: $draft.style) {
-                    ForEach(ToolbarLayout.Style.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(ToolbarLayout.Style.allCases) { Text($0.title).tag($0) }
                 }.frame(width: 285)
                 if workspaceID != nil { Toggle("仅覆盖本工作区", isOn: $workspaceOnly) }
                 Spacer()
@@ -103,31 +103,31 @@ struct ToolbarEditor: View {
         return HStack(spacing: 4) {
             ForEach(state.visible) { item in
                 switch item.kind {
-                case .separator: Divider().frame(width: draft.width(of: item, compressed: state.compressed))
+                case .separator: Divider().frame(height: 24).frame(width: draft.width(of: item, compressed: state.compressed))
                 case .flexibleSpace: Spacer(minLength: draft.width(of: item, compressed: state.compressed))
                 case .command:
                     let command = item.key.flatMap { commands[$0] }
                     let title = command?.title ?? label(item)
-                    HStack(spacing: 4) {
-                        Image(systemName: command?.icon ?? toolbarCommandIcon(item.key))
-                        if draft.style == .labeled || item.transfer { Text(title).lineLimit(1) }
-                    }
-                    .font(.caption).frame(width: draft.width(of: item))
-                    .opacity(command?.enabled == false ? 0.45 : 1)
-                    .help(title)
+                    ToolbarButtonLabel(title: toolbarButtonTitle(item.key, commandTitle: title),
+                                       icon: command?.icon ?? toolbarCommandIcon(item.key), width: draft.width(of: item))
+                        .opacity(command?.enabled == false ? 0.52 : 1)
+                        .help(title)
                 }
             }
             if !state.overflow.isEmpty {
-                Menu("更多") {
+                Menu {
                     ForEach(state.overflow.filter { $0.kind == .command }) { item in
                         Text(item.key.flatMap { commands[$0]?.menuTitle } ?? label(item))
                     }
-                }.fixedSize()
+                } label: {
+                    ToolbarButtonLabel(title: "更多", icon: "ellipsis.circle", width: 44)
+                }
+                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
             }
             Spacer(minLength: 1)
-            Text("自定").foregroundStyle(.secondary).font(.caption)
+            ToolbarButtonLabel(title: "自定", icon: "slider.horizontal.3", width: 44)
         }
-        .padding(.horizontal, 5).frame(width: width, height: 32)
+        .frame(width: width, height: 46)
         .background(.bar, in: RoundedRectangle(cornerRadius: 5))
     }
 

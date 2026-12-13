@@ -1,0 +1,8 @@
+{
+  "formatVersion": 1,
+  "id": "material",
+  "title": "Material Icon Theme",
+  "author": "Material Extensions",
+  "version": "5.41.0",
+  "source": "https://github.com/material-extensions/vscode-material-icon-theme"
+}

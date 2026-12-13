@@ -149,9 +149,11 @@ enum RemoteAuthentication {
     static func options(for connection: SSHConnection, endpoint: SSHResolvedEndpoint, broker: SSHAskPassBroker,
                         helper selectedHelper: URL? = nil) throws -> SSHLaunchOptions {
         let pinned = try trustFile(for: connection.id, endpoint: endpoint)
-        return try SSHLaunchOptions(knownHosts: FileManager.default.fileExists(atPath: pinned.path) ? pinned : nil,
-                                    acceptNewHostThroughAskPass: true, askPassExecutable: selectedHelper ?? helper(), askPassSocket: broker.socket,
-                                    resolvedEndpoint: endpoint)
+        let helper = try selectedHelper ?? self.helper()
+        let proxy = try AppNetworkProxy.sshRoute(helper: helper, broker: broker)
+        return SSHLaunchOptions(knownHosts: FileManager.default.fileExists(atPath: pinned.path) ? pinned : nil,
+                                acceptNewHostThroughAskPass: true, askPassExecutable: helper, askPassSocket: broker.socket,
+                                resolvedEndpoint: endpoint, proxy: proxy)
     }
 
     private static func helper() throws -> URL {

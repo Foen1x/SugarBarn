@@ -1,0 +1,7 @@
+Bearded Icons 1.22.0 by BeardedBear and contributors (GPL-3.0).
+Exact upstream source archive, including the original SVG artwork and build inputs:
+https://codeload.github.com/BeardedBear/bearded-icons/zip/a8f1e17bf390788780bbb0a2f5ffa899e62b888c
+
+Macosplorer rendered the source SVG artwork as transparent PNG images and retained the associated file icon mappings.
+To repeat the conversion, use script/import_file_icon_themes.py in the Macosplorer source tree.
+https://github.com/Foen1x/macosplorer

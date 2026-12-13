@@ -20,8 +20,9 @@ enum FileGrouping: String, CaseIterable, Codable {
     }
 }
 
-enum DetailColumn: String, CaseIterable, Codable {
-    case check, name, type, size, modified, location
+enum DetailColumn: String, CaseIterable, Codable, Sendable {
+    case check, name, type, size, modified, created, accessed, fileExtension, tags, allocated, location
+    case lastOpened, added, parent, path, application, owner, group, permissions, label, comment, version, summary, rating
 
     var title: String {
         switch self {
@@ -30,7 +31,25 @@ enum DetailColumn: String, CaseIterable, Codable {
         case .type: DirectorySort.type.rawValue
         case .size: DirectorySort.size.rawValue
         case .modified: DirectorySort.modified.rawValue
+        case .created: "创建时间"
+        case .accessed: "访问时间"
+        case .fileExtension: "扩展名"
+        case .tags: "Finder 标签"
+        case .allocated: "磁盘占用"
         case .location: DirectorySort.location.rawValue
+        case .lastOpened: "上次打开日期"
+        case .added: "添加日期"
+        case .parent: "上级"
+        case .path: "路径"
+        case .application: "应用程序"
+        case .owner: "所有者"
+        case .group: "组别"
+        case .permissions: "访问权限"
+        case .label: "标牌"
+        case .comment: "注释"
+        case .version: "版本"
+        case .summary: "简介"
+        case .rating: "评价"
         }
     }
 
@@ -40,8 +59,13 @@ enum DetailColumn: String, CaseIterable, Codable {
         case .name: 256
         case .type: 104
         case .size: 76
-        case .modified: 131
-        case .location: 210
+        case .modified, .created, .accessed, .lastOpened, .added: 131
+        case .fileExtension: 82
+        case .tags: 143
+        case .allocated: 96
+        case .location, .path, .comment, .summary: 210
+        case .parent, .application, .owner, .group: 130
+        case .permissions, .label, .version, .rating: 96
         }
     }
 
@@ -51,12 +75,16 @@ enum DetailColumn: String, CaseIterable, Codable {
         case .name: 145
         case .type: 70
         case .size: 58
-        case .modified: 90
-        case .location: 120
+        case .modified, .created, .accessed, .lastOpened, .added: 90
+        case .fileExtension: 56
+        case .tags, .allocated, .owner, .group, .permissions, .label, .version, .rating: 70
+        case .location, .path, .comment, .summary: 120
+        case .parent, .application: 80
         }
     }
 
-    static let optionalColumns: [Self] = [.type, .size, .modified]
+    static let optionalColumns = allCases.filter { $0 != .check && $0 != .name }
+    static let defaultColumns: Set<Self> = [.type, .size, .modified]
 }
 
 @MainActor
@@ -68,13 +96,26 @@ final class Pane: Identifiable {
     private(set) var rows: [FileEntry] = []
     var selection: Set<String> = []
     var viewMode: PaneViewMode = .details
-    var sort: DirectorySort = .name
-    var ascending = true
+    private var folderOrder = (sort: DirectorySort.name, ascending: true)
+    private var recentFilesOrder: (sort: DirectorySort, ascending: Bool)?
+    var sort: DirectorySort { (isRecentFiles ? recentFilesOrder : folderOrder)?.sort ?? .name }
+    var ascending: Bool { (isRecentFiles ? recentFilesOrder : folderOrder)?.ascending ?? true }
+    var sortsByRecentAccess: Bool { isRecentFiles && recentFilesOrder == nil }
     private(set) var grouping = FileGrouping.none
-    var visibleColumns = Set(DetailColumn.optionalColumns)
+    var columnOverride: Set<DetailColumn>?
+    var visibleColumns: Set<DetailColumn> {
+        get {
+            if let columnOverride { return columnOverride }
+            if let preferred = Library.shared.settings.detailColumns { return preferred }
+            if isRecentFiles { return DetailColumn.defaultColumns.union([.location, .lastOpened]) }
+            return showsSource ? DetailColumn.defaultColumns.union([.location]) : DetailColumn.defaultColumns
+        }
+        set { columnOverride = newValue }
+    }
     @ObservationIgnored var columnWidths: [DetailColumn: CGFloat] = [:]
     var filter = ""
-    var scope: SearchScope = .recursive
+    private var folderSearchScope: SearchScope = .recursive
+    var scope: SearchScope { filtersCurrentItemsOnly ? .current : folderSearchScope }
     private(set) var advancedSearch: AdvancedSearch?
     private(set) var smartFolderID: UUID?
     private(set) var searching = false
@@ -98,6 +139,8 @@ final class Pane: Identifiable {
         var location: LocationReference? = nil
         var resourceLibraryID: UUID? = nil
         var remote: RemoteLocation? = nil
+        var recentFiles = false
+
         @MainActor var title: String {
             if let remote {
                 let name = Library.shared.remoteMappings.first { $0.id == remote.mappingID }?.name ?? "远程位置"
@@ -106,12 +149,14 @@ final class Pane: Identifiable {
             if let resourceLibraryID {
                 return Library.shared.resourceLibraries.first { $0.id == resourceLibraryID }?.name ?? "资料库"
             }
-            return location?.url.path ?? "主页"
+            return recentFiles ? "最近访问" : location?.url.path ?? "个人目录"
         }
     }
     private var history: [HistoryLocation]
     private var index = 0
     @ObservationIgnored private var listing = 0
+    @ObservationIgnored private var recentFilesQuery: RecentFilesQuery?
+    @ObservationIgnored private var recentFilesRead: CancellationFlag?
     @ObservationIgnored private var searchGeneration = 0
     @ObservationIgnored private var searchFlag: CancellationFlag?
     @ObservationIgnored private var watchers: [DirectoryEvents] = []
@@ -119,30 +164,44 @@ final class Pane: Identifiable {
     @ObservationIgnored private var scheduledSearch: Task<Void, Never>?
     @ObservationIgnored private var showHidden = false
 
-    init(location: LocationReference?, showHidden: Bool) {
-        self.location = location
-        self.history = [HistoryLocation(location: location)]
+    convenience init(location: LocationReference?, showHidden: Bool) {
+        self.init(initial: HistoryLocation(location: location), showHidden: showHidden)
+    }
+
+    init(initial: HistoryLocation, showHidden: Bool) {
+        location = initial.location
+        isRecentFiles = initial.recentFiles
+        resourceLibraryID = initial.resourceLibraryID
+        remoteLocation = initial.remote
+        history = [initial]
         self.showHidden = showHidden
         observeLocation()
     }
 
     private(set) var resourceLibraryID: UUID?
+    private(set) var isRecentFiles = false
+    var filtersCurrentItemsOnly: Bool { resourceLibraryID != nil || isRecentFiles }
     private(set) var remoteLocation: RemoteLocation?
     private(set) var remoteRefreshTimes: [RemoteLocation: Date] = [:]
     var remoteRows: [RemoteDirectoryEntry] = []
     var remoteSelection: Set<RemotePath> = []
+    func visibleRemoteRows(showHidden: Bool) -> [RemoteDirectoryEntry] {
+        remoteRows.filter { showHidden || !$0.name.hasPrefix(".") }
+    }
     private(set) var remoteRevision = 0
     var remoteMapping: RemoteMapping? { Library.shared.remoteMappings.first { $0.id == remoteLocation?.mappingID } }
     private(set) var missingLibraryMembers: [String] = []
     var resourceLibrary: ResourceLibrary? { Library.shared.resourceLibraries.first { $0.id == resourceLibraryID } }
     var title: String {
+        if isRecentFiles { return "最近访问" }
         if let remoteLocation { return remoteLocation.path == remoteMapping?.remoteRoot ? remoteMapping?.name ?? remoteLocation.path.name : remoteLocation.path.name }
         return resourceLibrary?.name ?? (resourceLibraryID == nil ? location?.name ?? "主页" : "资料库")
     }
-    var isHome: Bool { resourceLibraryID == nil && location == nil && remoteLocation == nil }
-    var showsSource: Bool { isSearch || resourceLibraryID != nil }
+    var isHome: Bool { !isRecentFiles && resourceLibraryID == nil && location == nil && remoteLocation == nil }
+    var showsSource: Bool { isSearch || filtersCurrentItemsOnly }
     var canBack: Bool { index > 0 }
     var canForward: Bool { index + 1 < history.count }
+    var currentHistoryLocation: HistoryLocation { history[index] }
     var historyBack: [(Int, HistoryLocation)] {
         history.enumerated().prefix(index).reversed().map { ($0.offset, $0.element) }
     }
@@ -151,7 +210,7 @@ final class Pane: Identifiable {
     }
     var query: String { filter.trimmingCharacters(in: .whitespacesAndNewlines) }
     var hasSearch: Bool { advancedSearch != nil || !query.isEmpty }
-    var isSearch: Bool { resourceLibraryID == nil && (advancedSearch != nil || (!query.isEmpty && scope == .recursive)) }
+    var isSearch: Bool { !filtersCurrentItemsOnly && (advancedSearch != nil || (!query.isEmpty && scope == .recursive)) }
     var selected: [FileEntry] { rows.filter { selection.contains($0.id) } }
     var writable: Bool {
         guard let directory else { return false }
@@ -162,6 +221,12 @@ final class Pane: Identifiable {
 
     func navigate(_ location: LocationReference?, selecting: Set<String> = []) {
         navigate(HistoryLocation(location: location), selecting: selecting)
+    }
+
+    func navigateToRecentFiles() {
+        let next = HistoryLocation(recentFiles: true)
+        if isRecentFiles { reload() }
+        else { navigate(next, selecting: []) }
     }
 
     func navigate(toLibrary id: UUID) {
@@ -179,7 +244,7 @@ final class Pane: Identifiable {
         remoteRefreshTimes[location] = refreshed
     }
 
-    private func navigate(_ location: HistoryLocation, selecting: Set<String>) {
+    func navigate(_ location: HistoryLocation, selecting: Set<String> = []) {
         if history[index] != location {
             history = Array(history.prefix(index + 1)) + [location]
             index = history.count - 1
@@ -204,13 +269,14 @@ final class Pane: Identifiable {
     }
 
     private func show(_ location: HistoryLocation, selecting: Set<String>) {
+        isRecentFiles = location.recentFiles
         resourceLibraryID = location.resourceLibraryID
         remoteLocation = location.remote
         remoteRows = []
         remoteSelection = []
         self.location = location.location
         missingLibraryMembers = []
-        if resourceLibraryID != nil { scope = .current }
+        refreshTimer?.cancel()
         searchGeneration += 1
         searchFlag?.cancel()
         scheduledSearch?.cancel()
@@ -257,7 +323,10 @@ final class Pane: Identifiable {
         let watched = resourceLibrary?.members.compactMap(\.availableURL) ?? [directory].compactMap { $0 }
         watchers = watched.compactMap { url in
             DirectoryEvents(path: url.path) { [weak self] in
-                Task { @MainActor in self?.scheduleRefresh() }
+                Task { @MainActor in
+                    FolderSizeCache.shared.invalidate(in: url)
+                    self?.scheduleRefresh()
+                }
             }
         }
     }
@@ -280,9 +349,21 @@ final class Pane: Identifiable {
     }
 
     func reload() {
+        recentFilesQuery?.cancel()
+        recentFilesQuery = nil
+        recentFilesRead?.cancel()
+        recentFilesRead = nil
         listing += 1
-        if remoteLocation != nil { remoteRevision += 1; return }
+        if remoteLocation != nil {
+            loading = false
+            remoteRevision += 1
+            return
+        }
         let version = listing
+        if isRecentFiles {
+            reloadRecentFiles(version: version)
+            return
+        }
         if resourceLibraryID != nil {
             reloadLibrary(version: version)
             return
@@ -331,6 +412,47 @@ final class Pane: Identifiable {
         }
     }
 
+    private func reloadRecentFiles(version: Int) {
+        loading = true
+        message = nil
+        let query = RecentFilesQuery()
+        recentFilesQuery = query
+        let showHidden = showHidden
+        query.start { [weak self] result in
+            guard let self, self.listing == version else { return }
+            self.recentFilesQuery = nil
+            switch result {
+            case .success(let urls):
+                let cancel = CancellationFlag()
+                self.recentFilesRead = cancel
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    var seen = Set<URL>()
+                    var files: [FileEntry] = []
+                    for url in urls {
+                        guard !cancel.isCancelled, self != nil else { return }
+                        guard seen.insert(url).inserted,
+                              showHidden || !url.lastPathComponent.hasPrefix("."),
+                              let entry = try? FileEntry(url), !entry.isDirectory, !entry.isPackage,
+                              showHidden || (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) != true
+                        else { continue }
+                        files.append(entry)
+                    }
+                    Task { @MainActor in
+                        guard let self, self.listing == version else { return }
+                        self.recentFilesRead = nil
+                        self.directoryRows = files
+                        self.listingRevision += 1
+                        self.loading = false
+                        self.updateRows()
+                    }
+                }
+            case .failure(let error):
+                self.loading = false
+                self.message = error.localizedDescription
+            }
+        }
+    }
+
     private func reloadLibrary(version: Int) {
         guard let library = resourceLibrary else {
             let message = "资料库已移除。"
@@ -355,10 +477,14 @@ final class Pane: Identifiable {
         }
     }
 
-    func setSort(_ sort: DirectorySort, ascending: Bool) {
-        guard self.sort != sort || self.ascending != ascending else { return }
-        self.sort = sort
-        self.ascending = ascending
+    func setSort(_ sort: DirectorySort, ascending: Bool, byRecentAccess: Bool = false) {
+        let useRecentAccess = isRecentFiles && byRecentAccess
+        guard sortsByRecentAccess != useRecentAccess || self.sort != sort || self.ascending != ascending else { return }
+        if isRecentFiles {
+            recentFilesOrder = useRecentAccess ? nil : (sort, ascending)
+        } else {
+            folderOrder = (sort, ascending)
+        }
         updateRows()
     }
 
@@ -371,8 +497,7 @@ final class Pane: Identifiable {
     func applySearch(_ value: String, scope nextScope: SearchScope? = nil) {
         advancedSearch = nil
         smartFolderID = nil
-        if resourceLibraryID != nil { scope = .current }
-        else if let nextScope { scope = nextScope }
+        if !filtersCurrentItemsOnly, let nextScope { folderSearchScope = nextScope }
         filter = value
         updateSearch()
     }
@@ -380,7 +505,7 @@ final class Pane: Identifiable {
     func applyAdvancedSearch(_ criteria: AdvancedSearch, savedID: UUID?) {
         advancedSearch = criteria
         smartFolderID = savedID
-        scope = .recursive
+        folderSearchScope = .recursive
         filter = criteria.name
         updateSearch()
     }
@@ -506,7 +631,9 @@ final class Pane: Identifiable {
         let values = scope == .current && !query.isEmpty ? source.filter {
             DirectoryReader.matches($0.name, query: query)
         } : source
-        let ordered = sort.order(values, ascending: ascending)
+        let folderSizes = sort == .size && Library.shared.settings.cachesFolderSizes == true
+            ? FolderSizeCache.shared.cachedSizes : [:]
+        let ordered = sortsByRecentAccess ? values : sort.order(values, ascending: ascending, folderSizes: folderSizes)
         if grouping == .type {
             let groups = Dictionary(grouping: ordered, by: \.type)
             rows = groups.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -522,6 +649,10 @@ final class Pane: Identifiable {
             pendingSelection.subtract(arrived)
             revealSelection += 1
         }
+    }
+
+    func folderSizeDidChange() {
+        if sort == .size { updateRows(keepSelection: true) }
     }
 
     func select(_ url: URL) {

@@ -190,6 +190,16 @@ final class FileTerminal: Identifiable {
 final class DroppableTerminalView: LocalProcessTerminalView {
     var onFiles: (([URL]) -> Bool)?
     var onRemoteFiles: ((RemoteDrag) -> Bool)?
+    private var theme = AppTheme.standard
+
+    func applyTheme(_ next: AppTheme) {
+        guard theme != next else { return }
+        theme = next
+        let palette = next.palette
+        nativeForegroundColor = palette?.text ?? .labelColor
+        nativeBackgroundColor = palette?.surface ?? .textBackgroundColor
+        caretColor = palette?.accent ?? .controlAccentColor
+    }
 
     private func urls(_ sender: NSDraggingInfo) -> [URL] {
         sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
@@ -212,14 +222,18 @@ final class DroppableTerminalView: LocalProcessTerminalView {
 }
 
 struct TerminalSurface: NSViewRepresentable {
+    @Environment(\.appTheme) private var theme
     let terminal: FileTerminal
     let focusOnMount: Bool
 
     func makeNSView(context: Context) -> DroppableTerminalView {
+        terminal.view.applyTheme(theme)
         terminal.start()
         if focusOnMount { terminal.requestFocus() }
         return terminal.view
     }
 
-    func updateNSView(_ nsView: DroppableTerminalView, context: Context) {}
+    func updateNSView(_ nsView: DroppableTerminalView, context: Context) {
+        nsView.applyTheme(theme)
+    }
 }

@@ -40,11 +40,15 @@ public struct RemoteAddress: Equatable, Sendable {
     }
 
     public static func url(scheme: String, endpoint: SSHResolvedEndpoint, path: RemotePath) -> String? {
+        url(scheme: scheme, host: endpoint.host, port: endpoint.port, account: endpoint.account, path: path)
+    }
+
+    public static func url(scheme: String, host: String, port: Int, account: String, path: RemotePath) -> String? {
         var components = URLComponents()
         components.scheme = scheme
-        components.host = endpoint.host.contains(":") ? "[\(endpoint.host)]" : endpoint.host
-        components.port = endpoint.port
-        components.user = endpoint.account
+        components.host = host.contains(":") ? "[\(host)]" : host
+        components.port = port
+        components.user = account
         components.path = path.absolute
         return components.string
     }

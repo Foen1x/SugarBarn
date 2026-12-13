@@ -11,13 +11,31 @@ binary="$contents/MacOS/$app_name"
 
 cd "$root"
 swift build
-build_binary="$(swift build --show-bin-path)/$app_name"
+build_dir="$(swift build --show-bin-path)"
+build_binary="$build_dir/$app_name"
 pkill -x "$app_name" >/dev/null 2>&1 || true
-mkdir -p "$contents/MacOS"
+mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$build_binary" "$binary"
 mkdir -p "$contents/Helpers"
-cp "$(dirname "$build_binary")/MacosplorerAskPass" "$contents/Helpers/MacosplorerAskPass"
+cp "$build_dir/MacosplorerAskPass" "$contents/Helpers/MacosplorerAskPass"
 /usr/bin/codesign --force --sign - "$contents/Helpers/MacosplorerAskPass"
+resource_bundle="Macosplorer_Macosplorer.bundle"
+resource_destination="$contents/Resources/$resource_bundle"
+mkdir -p "$resource_destination"
+/usr/bin/rsync -a --delete "$build_dir/$resource_bundle/" "$resource_destination/"
+
+icon_work="$(mktemp -d "${TMPDIR:-/tmp}/macosplorer-icon.XXXXXX")"
+trap 'rm -r "$icon_work"' EXIT
+iconset="$icon_work/AppIcon.iconset"
+mkdir "$iconset"
+default_icon="$build_dir/$resource_bundle/AppIcons/C-drop-stack.png"
+for size in 16 32 128 256 512; do
+  /usr/bin/sips -z "$size" "$size" "$default_icon" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  doubled=$((size * 2))
+  /usr/bin/sips -z "$doubled" "$doubled" "$default_icon" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+/usr/bin/iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns"
+
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,6 +45,7 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>$bundle_id</string>
   <key>CFBundleName</key><string>$app_name</string>
   <key>CFBundleDisplayName</key><string>$app_name</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>

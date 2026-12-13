@@ -5,9 +5,37 @@ import Observation
 enum Startup: String, CaseIterable, Codable, Identifiable {
     case home = "主页", folder = "指定目录", workspace = "上次工作区"
     var id: Self { self }
+    static let available: [Self] = [.folder, .workspace]
 }
 
-enum PreferencesSection { case general, remote }
+enum PreferencesSection { case general, display, shortcuts, remote, proxy }
+
+enum NewTabLocation: String, CaseIterable, Identifiable, Codable {
+    case previousTab = "与左侧标签相同", folder = "指定目录"
+    var id: Self { self }
+}
+
+enum SidebarSection: String, CaseIterable, Codable {
+    case home, quickAccess, smartFolders, libraries, remote, directoryTree, network, cloud, locations
+
+    static let defaultOrder: [Self] = [
+        .quickAccess, .smartFolders, .libraries, .remote, .directoryTree, .cloud, .locations, .network
+    ]
+
+    var title: String {
+        switch self {
+        case .home: "主页"
+        case .quickAccess: "快速访问"
+        case .smartFolders: "智能文件夹"
+        case .libraries: "项目资料库"
+        case .remote: "远程位置"
+        case .directoryTree: "目录树"
+        case .network: "网络卷"
+        case .cloud: "云目录"
+        case .locations: "位置"
+        }
+    }
+}
 
 enum KeyPreset: String, CaseIterable, Codable, Identifiable {
     case mac = "Mac", windows = "Windows"
@@ -45,6 +73,11 @@ enum TerminalShortcut: String, CaseIterable, Codable, Identifiable {
 struct Preferences: Codable {
     var startup: Startup = .folder
     var startupFolder: LocationReference?
+    var newTabLocation: NewTabLocation?
+    var newTabFolder: LocationReference?
+    var quickAccessOrder: [String]?
+    var hiddenQuickAccess: Set<String>?
+    var shortcuts: [String: ShortcutBinding]?
     var keys: KeyPreset = .mac
     var terminalShortcut: TerminalShortcut = .grave
     var actionSearchShortcut: ActionSearchShortcut?
@@ -52,6 +85,25 @@ struct Preferences: Codable {
     var hidden = false
     var extensions = true
     var checkboxes = false
+    var appIcon: AppIcon?
+    var theme: AppTheme?
+    var fileIconTheme: FileIconTheme? = .vscodeIcons
+    var detailColumns: Set<DetailColumn>?
+    var cachesFolderSizes: Bool?
+    var hiddenSidebarSections: Set<SidebarSection>?
+    var sidebarSectionOrder: [SidebarSection]?
+
+    var orderedSidebarSections: [SidebarSection] {
+        var seen = Set<SidebarSection>()
+        return ((sidebarSectionOrder ?? []) + SidebarSection.defaultOrder)
+            .filter { $0 != .home && seen.insert($0).inserted }
+    }
+
+    var selectedAppIcon: AppIcon { appIcon ?? .dropStack }
+    var selectedTheme: AppTheme { theme ?? .standard }
+    var selectedFileIconTheme: FileIconTheme { fileIconTheme ?? .vscodeIcons }
+
+    func showsSidebar(_ section: SidebarSection) -> Bool { hiddenSidebarSections?.contains(section) != true }
 }
 
 struct WorkspaceSnapshot: Codable {
@@ -72,6 +124,8 @@ struct TabSnapshot: Codable {
     var rightLibrary: UUID?
     var leftRemote: RemoteLocation? = nil
     var rightRemote: RemoteLocation? = nil
+    var leftRecentFiles: Bool? = nil
+    var rightRecentFiles: Bool? = nil
 }
 
 struct PaneViewSnapshot: Codable {
@@ -81,6 +135,8 @@ struct PaneViewSnapshot: Codable {
     var grouping: FileGrouping
     var visibleColumns: Set<DetailColumn>
     var widths: [DetailColumn: CGFloat]
+    var usesDefaultColumns: Bool? = nil
+    var sortsByRecentAccess: Bool? = nil
 }
 
 struct NamedWorkspace: Identifiable, Codable {
@@ -104,7 +160,20 @@ final class Library {
     static let shared = Library()
     @ObservationIgnored private let defaults = UserDefaults.standard
 
-    var settings = Preferences() { didSet { save(settings, "settings") } }
+    var settings = Preferences() {
+        didSet {
+            save(settings, "settings")
+            if settings.selectedAppIcon != oldValue.selectedAppIcon {
+                settings.selectedAppIcon.apply()
+            }
+            if settings.selectedTheme != oldValue.selectedTheme {
+                settings.selectedTheme.applyAppearance()
+            }
+            if oldValue.cachesFolderSizes == true, settings.cachesFolderSizes != true {
+                FolderSizeCache.shared.removeAll()
+            }
+        }
+    }
     var pins: [LocationReference] = [] { didSet { save(pins, "pins") } }
     var favorites: [LocationReference] = [] { didSet { save(favorites, "favorites") } }
     var recent: [LocationReference] = [] { didSet { save(recent, "recent") } }
@@ -143,7 +212,13 @@ final class Library {
     @ObservationIgnored private var volumeObservers: [NSObjectProtocol] = []
 
     private init() {
-        settings = load("settings") ?? Preferences()
+        if var saved: Preferences = load("settings") {
+            if saved.fileIconTheme == nil { saved.fileIconTheme = .system }
+            if saved.startup == .home { saved.startup = .folder }
+            saved.shortcuts?.removeValue(forKey: "home")
+            saved.hiddenSidebarSections?.remove(.home)
+            settings = saved
+        }
         pins = load("pins") ?? []
         favorites = load("favorites") ?? []
         recent = load("recent") ?? []
@@ -183,8 +258,7 @@ final class Library {
     }
 
     func pin(_ url: URL) {
-        guard !pins.contains(where: { $0.url.path == url.path }) else { return }
-        pins.append(LocationReference(url))
+        addQuickAccessFolder(url)
     }
 
     func saveSmartFolder(_ folder: SmartFolder, replacing original: SmartFolder?) throws {

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="Macosplorer 双窗格">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#3d70ff"/><stop offset="1" stop-color="#1f3eaf"/>
+    </linearGradient>
+    <linearGradient id="outline" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#7fa3ff" stop-opacity=".78"/><stop offset="1" stop-color="#7fa3ff" stop-opacity=".12"/>
+    </linearGradient>
+  </defs>
+  <rect x="17" y="23" width="222" height="222" rx="50" fill="#0b1026" opacity=".11"/>
+  <rect x="15" y="16" width="226" height="226" rx="51" fill="#0b1026" opacity=".2"/>
+  <rect x="14" y="13" width="228" height="228" rx="52" fill="url(#tile)"/>
+  <rect x="15" y="14" width="226" height="226" rx="51" fill="none" stroke="url(#outline)" stroke-width="1.4"/>
+  <defs>
+      <linearGradient id="front" x2=".25" y2="1" gradientUnits="objectBoundingBox">
+        <stop stop-color="#ffffff"/><stop offset="1" stop-color="#c5d8ff"/>
+      </linearGradient>
+      <linearGradient id="active" x2=".2" y2="1" gradientUnits="objectBoundingBox">
+        <stop stop-color="#75e6ff"/><stop offset="1" stop-color="#4da7ff"/>
+      </linearGradient>
+    </defs>
+    <path d="M45 86a13 13 0 0 1 13-13h35c7 0 11 3 15 8l7 8h83a13 13 0 0 1 13 13v66a16 16 0 0 1-16 16H61a16 16 0 0 1-16-16z" fill="#142b92" opacity=".55" transform="translate(0 7)"/>
+    <path d="M45 87a13 13 0 0 1 13-13h35c7 0 11 3 15 8l7 8h83a13 13 0 0 1 13 13v65a16 16 0 0 1-16 16H61a16 16 0 0 1-16-16z" fill="url(#front)"/>
+    <path d="M58 88h34l9 8H58z" fill="#a2beff"/>
+    <rect x="55" y="104" width="68" height="69" rx="8" fill="#2f51ba"/>
+    <rect x="132" y="104" width="69" height="69" rx="8" fill="url(#active)"/>
+    <path d="M70 122h29m-29 15h37m-37 15h23" fill="none" stroke="#c6d9ff" stroke-width="6" stroke-linecap="round"/>
+    <path d="M148 122h32m-32 15h38m-38 15h23" fill="none" stroke="#1748a0" stroke-width="6" stroke-linecap="round"/>
+</svg>

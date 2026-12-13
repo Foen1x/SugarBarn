@@ -171,6 +171,53 @@ public enum FileArchive {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
+    /// Reads regular ZIP files without extracting paths, permissions or links to disk.
+    public static func readZIP(_ data: Data, maximumBytes: Int, maximumEntries: Int) throws -> [String: Data] {
+        guard let reader = archive_read_new() else { throw FileProblem("无法打开 ZIP 读取器。") }
+        defer { archive_read_free(reader) }
+        try check(archive_read_support_format_zip(reader), archive: reader)
+        return try data.withUnsafeBytes { input in
+            try check(archive_read_open_memory(reader, input.baseAddress, input.count), archive: reader)
+            var files: [String: Data] = [:]
+            var names = Set<String>()
+            var bytesRemaining = maximumBytes
+            var entries = 0
+            var buffer = [UInt8](repeating: 0, count: bufferSize)
+            while true {
+                var entry: OpaquePointer?
+                let code = archive_read_next_header(reader, &entry)
+                if code == ARCHIVE_EOF { break }
+                try check(code, archive: reader)
+                guard let entry, entries < maximumEntries else { throw FileProblem("ZIP 条目数量超出限制。") }
+                entries += 1
+                let path = try relativePath(archive_entry_pathname(entry)).joined(separator: "/")
+                let type = archive_entry_filetype(entry)
+                guard archive_entry_hardlink(entry) == nil,
+                      type == UInt16(S_IFREG) || type == UInt16(S_IFDIR),
+                      !path.isEmpty, !path.contains("\\"),
+                      names.insert(path.precomposedStringWithCanonicalMapping.lowercased()).inserted else {
+                    throw FileProblem("ZIP 包含无效、重复或非普通文件条目。")
+                }
+                if type == UInt16(S_IFDIR) { continue }
+                let size = archive_entry_size(entry)
+                guard size >= 0, size <= bytesRemaining else { throw FileProblem("ZIP 解压大小超出限制。") }
+                var contents = Data()
+                while true {
+                    let count = buffer.withUnsafeMutableBytes { archive_read_data(reader, $0.baseAddress, $0.count) }
+                    if count == 0 { break }
+                    guard count > 0, count <= bytesRemaining, contents.count + count <= size else {
+                        throw FileProblem("ZIP 条目损坏或解压大小超出限制。")
+                    }
+                    contents.append(contentsOf: buffer.prefix(count))
+                    bytesRemaining -= count
+                }
+                guard contents.count == size else { throw FileProblem("ZIP 条目大小不符。") }
+                files[path] = contents
+            }
+            return files
+        }
+    }
+
     private static func append(_ source: URL, as path: String, to writer: OpaquePointer, exclude: FileIdentity, includeHidden: Bool,
                                cancel: CancellationFlag, onFileBoundary: () -> Void, onProgress: (Int64) -> Void) throws {
         try cancel.check()

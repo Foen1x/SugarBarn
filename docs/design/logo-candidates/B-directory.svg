@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="Macosplorer 目录探索">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#15524f"/><stop offset="1" stop-color="#092b31"/>
+    </linearGradient>
+    <linearGradient id="outline" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#53918c" stop-opacity=".78"/><stop offset="1" stop-color="#53918c" stop-opacity=".12"/>
+    </linearGradient>
+  </defs>
+  <rect x="17" y="23" width="222" height="222" rx="50" fill="#0b1026" opacity=".11"/>
+  <rect x="15" y="16" width="226" height="226" rx="51" fill="#0b1026" opacity=".2"/>
+  <rect x="14" y="13" width="228" height="228" rx="52" fill="url(#tile)"/>
+  <rect x="15" y="14" width="226" height="226" rx="51" fill="none" stroke="url(#outline)" stroke-width="1.4"/>
+  <defs>
+      <linearGradient id="branch" x2="1" y2="1">
+        <stop stop-color="#ceffdc"/><stop offset="1" stop-color="#68dcb1"/>
+      </linearGradient>
+    </defs>
+    <circle cx="128" cy="128" r="77" fill="#0c3a3d" stroke="#3c7068" stroke-width="2"/>
+    <path d="M128 52v10m0 132v10M52 128h10m132 0h10" stroke="#75a099" stroke-width="3" stroke-linecap="round"/>
+    <path d="M96 88v62c0 12 9 21 21 21h41M96 125h44M96 88h64"
+          fill="none" stroke="#052528" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 4)"/>
+    <path d="M96 88v62c0 12 9 21 21 21h41M96 125h44M96 88h55"
+          fill="none" stroke="url(#branch)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="136" y="114" width="27" height="22" rx="5" fill="#84e5bf"/>
+    <rect x="146" y="161" width="27" height="21" rx="5" fill="#84e5bf"/>
+    <path d="M147 86l17-17c2-2 5-2 7 0l17 17c2 2 2 5 0 7l-17 17c-2 2-5 2-7 0l-17-17c-2-2-2-5 0-7z" fill="#f3ffcf"/>
+</svg>

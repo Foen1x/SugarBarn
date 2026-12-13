@@ -3,12 +3,19 @@ import FileCore
 import SwiftUI
 
 struct NavigationBar: View {
+    @Environment(\.appTheme) private var theme
     let browser: Browser
     @State private var editingPath = false
     @State private var addressRequest = 0
+    @State private var submission: AddressSubmission?
+    @State private var addressError: String?
     @FocusState private var fieldFocus: TextFocus?
 
     private var pane: Pane { browser.pane }
+    private struct AddressSubmission: Equatable {
+        let id = UUID()
+        let path: String
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -18,33 +25,43 @@ struct NavigationBar: View {
                 .labelStyle(.iconOnly).disabled(!browser.canGoUp).help("打开上级目录")
             HStack(spacing: 5) {
                 if editingPath {
-                    AddressField(path: pane.remoteLocation?.path.absolute ?? pane.directory?.path ?? pane.location?.url.path ?? "", request: addressRequest,
-                                 submit: { path in
-                                     if browser.openAddress(path) { editingPath = false }
-                                 }, dismiss: {
-                                     editingPath = false
-                                     browser.focusOrReport(.files)
-                                 })
+                    AddressField(path: browser.editableAddress, request: addressRequest, submit: { path in
+                        addressError = nil
+                        submission = AddressSubmission(path: path)
+                    }, dismiss: endAddressEdit)
+                    if submission != nil {
+                        ProgressView().controlSize(.small).accessibilityLabel("正在查找地址")
+                    } else if let addressError {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundStyle(.red).help(addressError).accessibilityLabel(addressError)
+                    }
                 } else {
                     breadcrumbs
                 }
                 Button("编辑路径", systemImage: "pencil.line") { editAddress() }
-                    .labelStyle(.iconOnly).help("编辑路径 \(browser.settings.keys.addressHint)")
+                    .labelStyle(.iconOnly)
+                    .help(["编辑路径", browser.settings.shortcut(for: "address").label].filter { !$0.isEmpty }.joined(separator: "  "))
                     .disabled(pane.isHome && editingPath)
+                Button("复制完整地址", systemImage: "doc.on.doc.fill") { browser.copyAddress() }
+                    .labelStyle(.iconOnly).help("复制完整地址")
+                    .disabled(browser.editableAddress.isEmpty)
+                Button("复制末级目录名", systemImage: "doc.on.doc") { browser.copyText(browser.addressLeaf) }
+                    .labelStyle(.iconOnly).help("复制末级目录名")
+                    .disabled(browser.addressLeaf.isEmpty)
             }
             .padding(.leading, 7).padding(.trailing, 3).frame(height: 29)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor).opacity(0.5)))
+            .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderColor))
             HStack(spacing: 3) {
                 Menu {
                     ForEach(SearchScope.allCases) { scope in
                         Button { pane.applySearch(pane.filter, scope: scope) } label: {
                             if pane.scope == scope { Label(scope.rawValue, systemImage: "checkmark") }
                             else { Text(scope.rawValue) }
-                        }.disabled(pane.resourceLibraryID != nil && scope != .current)
+                        }.disabled(pane.filtersCurrentItemsOnly && scope != .current)
                     }
                     Divider()
-                    Button("高级搜索…") { browser.editAdvancedSearch() }.disabled(pane.resourceLibraryID != nil)
+                    Button("高级搜索…") { browser.editAdvancedSearch() }.disabled(pane.filtersCurrentItemsOnly)
                 } label: {
                     Image(systemName: "magnifyingglass").accessibilityLabel("搜索范围")
                 }
@@ -65,20 +82,36 @@ struct NavigationBar: View {
                 }
             }
             .padding(.horizontal, 7).frame(width: 235, height: 29)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor).opacity(0.5)))
-            .disabled(pane.directory == nil && pane.resourceLibraryID == nil)
+            .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderColor))
+            .disabled(pane.directory == nil && !pane.filtersCurrentItemsOnly)
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 11).padding(.vertical, 7)
         .onChange(of: browser.focusRevision) { _, _ in
             switch browser.focusTarget {
             case .address: editAddress()
-            case .search: editingPath = false; fieldFocus = .search
-            case .files, .sidebar, .terminal: editingPath = false; fieldFocus = nil
+            case .search: endAddressEdit(); fieldFocus = .search
+            case .files, .sidebar, .terminal: endAddressEdit(); fieldFocus = nil
             }
         }
-        .onChange(of: pane.id) { _, _ in editingPath = false }
+        .onChange(of: pane.id) { _, _ in endAddressEdit() }
+        .onChange(of: browser.editableAddress) { _, _ in endAddressEdit() }
+        .task(id: submission) {
+            guard let request = submission, editingPath else { return }
+            do {
+                try await browser.openAddress(request.path)
+                guard !Task.isCancelled, request == submission else { return }
+                endAddressEdit()
+                browser.focusOrReport(.files)
+            } catch is CancellationError {
+                if request == submission { submission = nil }
+            } catch {
+                guard !Task.isCancelled, request == submission else { return }
+                submission = nil
+                addressError = error.localizedDescription
+            }
+        }
     }
 
     private var breadcrumbs: some View {
@@ -88,6 +121,8 @@ struct NavigationBar: View {
                 if let remote = pane.remoteLocation {
                     Label((pane.remoteMapping?.name ?? "远程位置") + " · " + remote.path.absolute, systemImage: "network")
                         .help(remote.path.absolute)
+                } else if pane.isRecentFiles {
+                    Label("最近访问", systemImage: "clock")
                 } else if pane.resourceLibraryID != nil {
                     Label(pane.title, systemImage: "books.vertical")
                         .help(path.map { "默认存入 · " + $0.path } ?? "未指定默认存入目录")
@@ -99,19 +134,29 @@ struct NavigationBar: View {
                             .contextMenu { ConfiguredMenuActions(browser: browser, object: .breadcrumb, defaults: browser.breadcrumbMenu(url)) }
                             .modifier(KeyboardContextMenu { browser.configuredMenu(.breadcrumb, defaults: browser.breadcrumbMenu(url)) })
                     }
-                } else { Text("主页").foregroundStyle(.secondary) }
+                } else { Text("无可用目录").foregroundStyle(.secondary) }
             }
             .padding(.vertical, 4)
         }
         .scrollIndicators(.hidden)
         .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .highPriorityGesture(TapGesture(count: 2).onEnded { editAddress() })
         .accessibilityLabel("路径")
     }
 
     private func editAddress() {
+        submission = nil
+        addressError = nil
         editingPath = true
         fieldFocus = nil
         addressRequest += 1
+    }
+
+    private func endAddressEdit() {
+        submission = nil
+        addressError = nil
+        editingPath = false
     }
 
     private func historyButton(_ title: String, icon: String, entries: [(Int, Pane.HistoryLocation)]) -> some View {
@@ -197,13 +242,14 @@ private struct AddressField: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+        let field = Field()
         field.isBordered = false
         field.drawsBackground = false
         field.font = .systemFont(ofSize: 13)
         field.placeholderString = "输入路径"
         field.setAccessibilityLabel("地址栏")
         field.delegate = context.coordinator
+        field.lostWindowFocus = { [weak coordinator = context.coordinator] in coordinator?.source.dismiss() }
         return field
     }
 
@@ -235,17 +281,36 @@ private struct AddressField: NSViewRepresentable {
             }
             if command == #selector(NSResponder.cancelOperation(_:)) {
                 source.dismiss()
+                control.window?.makeFirstResponder(nil)
                 return true
             }
             return false
         }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            source.dismiss()
+        }
+    }
+
+    private final class Field: NSTextField {
+        var lostWindowFocus: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            if let window {
+                NotificationCenter.default.addObserver(self, selector: #selector(windowLostFocus),
+                                                       name: NSWindow.didResignKeyNotification, object: window)
+            }
+        }
+
+        @objc private func windowLostFocus() { lostWindowFocus?() }
     }
 }
 
 struct CommandBar: View {
     let browser: Browser
     @State private var pasteboardChange = -1
-    @FocusState private var focused: UUID?
     private let pasteboardTimer = Timer.publish(every: 0.3, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -262,43 +327,52 @@ struct CommandBar: View {
                     switch item.kind {
                     case .command:
                         if let key = item.key, let command = commands[key] {
+                            let width = layout.width(of: item)
                             if key == "folder", layout.items.contains(where: { $0.key == "text" }), let text = commands["text"] {
                                 HStack(spacing: 0) {
-                                    tool(item, command: command, layout: layout, width: layout.width(of: item) - 16)
-                                    picker([command, text], title: "新建选项", icon: "chevron.down")
-                                        .frame(width: 16)
+                                    tool(item, command: command, width: width - 28)
+                                    newOptions([command, text])
                                 }
                             } else {
-                                tool(item, command: command, layout: layout, width: layout.width(of: item))
+                                tool(item, command: command, width: width)
                             }
                         }
-                    case .separator: Divider().frame(width: layout.width(of: item, compressed: fitted.compressed), height: 17)
-                    case .flexibleSpace: Spacer(minLength: layout.width(of: item, compressed: fitted.compressed))
+                    case .separator:
+                        Divider().frame(height: 24)
+                            .frame(width: layout.width(of: item, compressed: fitted.compressed))
+                    case .flexibleSpace:
+                        Spacer(minLength: layout.width(of: item, compressed: fitted.compressed))
                     }
                 }
                 if !fitted.overflow.isEmpty {
-                    Menu {
-                        ForEach(fitted.overflow) { item in
+                    ToolbarMenuButton(title: "更多", icon: "ellipsis.circle", width: 44, help: "更多工具栏命令") {
+                        let menu = NSMenu()
+                        menu.autoenablesItems = false
+                        for item in fitted.overflow {
                             if let key = item.key, let command = commands[key] {
-                                menuButton(command)
+                                menu.addItem(ActionMenuItem(command))
                             } else if item.kind == .separator {
-                                Divider()
+                                menu.addItem(.separator())
                             }
                         }
-                    } label: { Label("更多", systemImage: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .accessibilityLabel("更多")
+                        return menu
+                    }
                 }
                 Spacer(minLength: 0)
-                Button("自定", systemImage: "slider.horizontal.3") { browser.showingToolbarEditor = true }
-                    .buttonStyle(.borderless).fixedSize().help("自定工具栏")
+                Button {
+                    browser.showingToolbarEditor = true
+                } label: {
+                    ToolbarButtonLabel(title: "自定", icon: "slider.horizontal.3", width: 44)
+                        .modifier(ToolbarHover())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("自定工具栏").help("自定工具栏")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .contextMenu { Button("自定工具栏…") { browser.showingToolbarEditor = true } }
         }
-        .frame(height: 34)
+        .frame(height: 46)
         .padding(.horizontal, 9)
         .onReceive(pasteboardTimer) { _ in
             let change = NSPasteboard.general.changeCount
@@ -309,45 +383,102 @@ struct CommandBar: View {
         }
     }
 
-    private func menuButton(_ command: FileCommand) -> some View {
-        Button(command.menuTitle, systemImage: command.selected ? "checkmark" : command.icon, action: command.perform)
-            .disabled(!command.enabled)
-            .help(command.detail ?? command.reason ?? "")
-    }
-
-    private func picker(_ commands: [FileCommand], title: String, icon: String) -> some View {
-        Menu {
-            ForEach(Array(commands.enumerated()), id: \.offset) { _, command in menuButton(command) }
-        } label: {
-            Image(systemName: icon).font(.system(size: 8))
+    private func newOptions(_ commands: [FileCommand]) -> some View {
+        ToolbarMenuButton(title: "选项", icon: "chevron.down", width: 28, help: "新建目录或文件") {
+            commandMenu(commands)
         }
-        .menuIndicator(.hidden).menuStyle(.borderlessButton)
-        .accessibilityLabel(title).help(title)
     }
 
-    private func tool(_ item: ToolbarItem, command: FileCommand, layout: ToolbarLayout, width: CGFloat) -> some View {
-        let description = [command.detail, command.reason, command.hint].compactMap { $0 }.joined(separator: "\n")
+    private func tool(_ item: ToolbarItem, command: FileCommand, width: CGFloat) -> some View {
+        let title = toolbarButtonTitle(item.key, commandTitle: command.title)
+        let icon = item.transfer ? (browser.tab.onRight ? "arrow.left" : "arrow.right") : command.icon
+        let shortcut = item.key.map { browser.settings.shortcut(for: $0).label }
+        let description = [command.title, command.detail, command.reason, shortcut]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+
         return Button(action: command.perform) {
-            HStack(spacing: 4) {
-                Image(systemName: item.transfer ? (browser.tab.onRight ? "arrow.left" : "arrow.right") : command.icon)
-                if layout.style == .labeled || item.transfer { Text(command.title).lineLimit(1).truncationMode(.middle) }
-            }
-            .font(.caption)
-            .frame(width: width, height: 27)
+            ToolbarButtonLabel(title: title, icon: icon, width: width)
+                .modifier(ToolbarHover(selected: command.selected))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .disabled(!command.enabled)
-        .focused($focused, equals: item.id)
-        .background(command.selected ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .opacity(command.enabled ? 1 : 0.52)
         .accessibilityLabel(command.title)
         .accessibilityAddTraits(command.selected ? .isSelected : [])
-        .accessibilityHint(description)
-        .help(description.isEmpty ? command.title : command.title + "\n" + description)
-        .overlay(alignment: .bottom) {
-            if item.transfer && focused == item.id, let path = command.detail {
-                Text(path).font(.caption).padding(5).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
-                    .fixedSize().offset(y: 24).allowsHitTesting(false)
-            }
+        .help(description)
+    }
+}
+
+private struct ToolbarMenuButton: View {
+    let title: String
+    let icon: String
+    let width: CGFloat
+    let help: String
+    let makeMenu: () -> NSMenu
+    @State private var anchor = NSView()
+
+    var body: some View {
+        Button {
+            guard anchor.window != nil else { return }
+            makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: -2), in: anchor)
+        } label: {
+            ToolbarButtonLabel(title: title, icon: icon, width: width)
+                .modifier(ToolbarHover())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .help(help)
+        .background(Anchor(view: anchor))
+    }
+
+    private struct Anchor: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ nsView: NSView, context: Context) {}
+    }
+}
+
+struct ToolbarButtonLabel: View {
+    static let height: CGFloat = 37
+
+    let title: String
+    let icon: String
+    let width: CGFloat
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .frame(height: 15)
+            Text(title)
+                .font(.system(size: 10))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 2)
+        .frame(width: width, height: Self.height)
+    }
+}
+
+private struct ToolbarHover: ViewModifier {
+    @Environment(\.appTheme) private var theme
+    @State private var hovered = false
+    var selected = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(selected ? theme.selectionColor() : hovered ? Color.primary.opacity(0.08) : .clear)
+            }
+            .overlay {
+                if hovered {
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(theme.borderColor)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
     }
 }

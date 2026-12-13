@@ -47,8 +47,7 @@ extension Browser {
             do {
                 let transport = try await RemoteSessions.shared.connect(mapping, reason: .access)
                 let flag = CancellationFlag()
-                let options = try RemoteAuthentication.options(for: transport.configuration, endpoint: transport.endpoint,
-                                                               broker: transport.broker)
+                let options = transport.launchOptions
                 let capability = try await Task.detached {
                     if location.independent != true {
                         try RemoteSessions.verifyRoot(of: location.path, mapping: mapping, transport: transport, cancel: flag)

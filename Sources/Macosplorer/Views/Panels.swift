@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct StackPanel: View {
+    @Environment(\.appTheme) private var theme
     let browser: Browser
     private var entries: [StackItem] { browser.operations.stack }
 
@@ -45,7 +46,7 @@ struct StackPanel: View {
             }
         }
         .buttonStyle(.borderless)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(theme.controlColor)
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter(\.isFileURL)
             guard !files.isEmpty else { return false }
@@ -80,6 +81,7 @@ extension Browser {
 }
 
 struct TerminalPanel: View {
+    @Environment(\.appTheme) private var theme
     let browser: Browser
     let terminal: FileTerminal
 
@@ -89,7 +91,7 @@ struct TerminalPanel: View {
         let issue = remote.map { terminal.insertionIssue(for: $0) } ?? terminal.insertionIssue(for: urls)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "terminal").foregroundStyle(Color.accentColor)
+                Image(systemName: "terminal").foregroundStyle(theme.accentColor)
                 Text(terminal.exited ? "会话已结束" : terminal.displayDirectory)
                     .font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
                     .help(terminal.displayDirectory)
@@ -124,12 +126,13 @@ struct TerminalPanel: View {
             Divider()
             TerminalSurface(terminal: terminal, focusOnMount: browser.focusTarget == .terminal).id(ObjectIdentifier(terminal))
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(theme.surfaceColor)
     }
 }
 
 struct TaskPanel: View {
     let browser: Browser
+    @Environment(\.appTheme) private var theme
     @State private var savingRemoteAction = false
 
     var body: some View {
@@ -165,10 +168,13 @@ struct TaskPanel: View {
                             ForEach(RemoteTransfers.shared.items.reversed()) { item in RemoteTransferRow(item: item, browser: browser) }
                         }
                     }
-                }.listStyle(.plain)
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(theme == .standard ? .automatic : .hidden)
             }
         }
         .frame(minWidth: 600, idealWidth: 680, minHeight: 330, idealHeight: 450)
+        .background(theme.palette == nil ? Color.clear : theme.surfaceColor)
         .sheet(isPresented: $savingRemoteAction) { SaveRemoteActionSheet() }
     }
 }

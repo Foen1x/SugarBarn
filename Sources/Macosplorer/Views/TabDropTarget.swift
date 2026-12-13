@@ -39,12 +39,20 @@ struct TabDropTarget: NSViewRepresentable {
         func updateLabel() {
             guard let browser, let tab else { return }
             title = proposal == nil ? tab.label : ""
-            image = proposal == nil ? NSImage(systemSymbolName: tab.split ? "rectangle.split.2x1" : tab.left.isHome ? "house" : "folder",
+            image = proposal == nil ? NSImage(systemSymbolName: tab.split ? "rectangle.split.2x1" : tab.left.isRecentFiles ? "clock" : "folder",
                                               accessibilityDescription: nil) : nil
             font = NSFont.systemFont(ofSize: 12, weight: browser.activeID == tab.id ? .semibold : .regular)
             toolTip = tab.left.location?.url.path ?? tab.label
             setAccessibilityLabel(tab.label)
             setAccessibilityValue(browser.activeID == tab.id ? "活动标签" : "标签")
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                browser?.toggleWindowMaximized()
+            } else {
+                super.mouseDown(with: event)
+            }
         }
 
         @objc private func activate() {

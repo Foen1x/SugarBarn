@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="Macosplorer 文件暂存">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#a54c34"/><stop offset="1" stop-color="#713045"/>
+    </linearGradient>
+    <linearGradient id="outline" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ec8460" stop-opacity=".78"/><stop offset="1" stop-color="#ec8460" stop-opacity=".12"/>
+    </linearGradient>
+  </defs>
+  <rect x="17" y="23" width="222" height="222" rx="50" fill="#0b1026" opacity=".11"/>
+  <rect x="15" y="16" width="226" height="226" rx="51" fill="#0b1026" opacity=".2"/>
+  <rect x="14" y="13" width="228" height="228" rx="52" fill="url(#tile)"/>
+  <rect x="15" y="14" width="226" height="226" rx="51" fill="none" stroke="url(#outline)" stroke-width="1.4"/>
+  <defs>
+      <linearGradient id="tray" x2=".2" y2="1">
+        <stop stop-color="#ffe299"/><stop offset="1" stop-color="#f7a95f"/>
+      </linearGradient>
+    </defs>
+    <path d="M61 126h134l11 25v31a13 13 0 0 1-13 13H63a13 13 0 0 1-13-13v-31z" fill="#4f2637" opacity=".48" transform="translate(0 6)"/>
+    <path d="M62 125h132l12 30H50z" fill="#4f2637"/>
+    <rect x="72" y="69" width="105" height="79" rx="11" fill="#f18b6c" transform="rotate(-16 124.5 108.5)"/>
+    <rect x="85" y="67" width="105" height="80" rx="11" fill="#ffd6af" transform="rotate(12 137.5 107)"/>
+    <rect x="80" y="79" width="103" height="79" rx="10" fill="#fff1d9" stroke="#913f3b" stroke-width="2" transform="rotate(-5 131.5 118.5)"/>
+    <path d="M100 102l64-6m-63 20 44-4" fill="none" stroke="#c76a55" stroke-width="6" stroke-linecap="round"/>
+    <path d="M50 151h52l10 11h32l10-11h52v29a15 15 0 0 1-15 15H65a15 15 0 0 1-15-15z" fill="url(#tray)"/>
+    <path d="M63 181h130" stroke="#b95f49" stroke-opacity=".5" stroke-width="2" stroke-linecap="round"/>
+</svg>

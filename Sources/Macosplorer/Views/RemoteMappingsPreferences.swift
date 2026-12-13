@@ -9,53 +9,76 @@ struct RemoteMappingsPreferences: View {
 
     var body: some View {
         HSplitView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("目录映射").font(.headline)
+            RemoteSettingsList("目录映射", createLabel: "新建映射", removeLabel: "移除映射",
+                               canCreate: !library.sshConnections.isEmpty, canRemove: library.selectedRemoteMapID != nil,
+                               shortcuts: (.addRemoteMapping, .removeRemoteMapping),
+                               create: beginNew, remove: { removing = true }) {
                 List(library.remoteMappings, selection: $library.selectedRemoteMapID) { mapping in
-                    Label(mapping.name, systemImage: "folder.badge.gearshape").tag(mapping.id)
+                    RemoteSettingsRow(title: mapping.name, subtitle: mapping.remoteRoot.absolute,
+                                      icon: mapping.enabled ? "folder" : "folder.badge.minus").tag(mapping.id)
                 }
-                HStack {
-                    Button("新建映射", systemImage: "plus", action: beginNew).labelStyle(.iconOnly).disabled(library.sshConnections.isEmpty)
-                    Button("移除映射", systemImage: "minus") { removing = true }
-                        .labelStyle(.iconOnly).disabled(library.selectedRemoteMapID == nil)
-                    Spacer()
-                }.buttonStyle(.borderless)
-            }.padding(12).frame(minWidth: 160, idealWidth: 180)
+                .listStyle(.sidebar).scrollContentBackground(.hidden)
+                .overlay(alignment: .topLeading) {
+                    if library.remoteMappings.isEmpty {
+                        Text("暂无目录映射").font(.callout).foregroundStyle(.secondary)
+                            .padding(.horizontal, 14).padding(.top, 12)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
             if let editing {
-                RemoteMappingEditor(mapping: editing, save: save, duplicate: duplicate)
-                    .id(editing.id).frame(minWidth: 480)
+                VStack(spacing: 0) {
+                    RemoteSettingsHeading(title: editing.name.isEmpty ? "新建目录映射" : editing.name, icon: "folder.badge.gearshape")
+                    RemoteMappingEditor(mapping: editing, save: save, duplicate: duplicate).id(editing.id)
+                }
+                .frame(minWidth: 430, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 ContentUnavailableView {
                     Label("目录映射", systemImage: "folder.badge.gearshape")
                 } description: {
                     Text(library.sshConnections.isEmpty ? "请先保存一份 SSH 连接。" : "选择一个映射或新建映射。")
                 } actions: {
-                    if library.sshConnections.isEmpty { Button("新建 SSH 连接") { library.editingRemoteMaps = false } }
-                    else { Button("新建映射", action: beginNew) }
+                    if library.sshConnections.isEmpty {
+                        Button("前往 SSH 连接", systemImage: "arrow.right") { library.editingRemoteMaps = false }
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("新建映射", systemImage: "plus", action: beginNew).buttonStyle(.borderedProminent)
+                    }
                 }
+                .frame(minWidth: 430, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
-            if library.selectedRemoteMapID == nil, library.newRemoteMapRequest > 0 { beginNew() }
-            else { select(library.selectedRemoteMapID) }
+            if library.newRemoteMapRequest > 0 { consumeNewMappingRequest() }
+            else if let id = library.selectedRemoteMapID { select(id) }
+            else if editing == nil {
+                library.selectedRemoteMapID = library.remoteMappings.first?.id
+                select(library.selectedRemoteMapID)
+            }
         }
         .onChange(of: library.selectedRemoteMapID) { _, id in if let id { select(id) } }
-        .onChange(of: library.newRemoteMapRequest) { _, _ in beginNew() }
-        .confirmationDialog("移除此目录映射？", isPresented: $removing) {
+        .onChange(of: library.newRemoteMapRequest) { _, _ in consumeNewMappingRequest() }
+        .confirmationDialog("移除此目录映射？", isPresented: $removing, presenting: editing) { mapping in
             Button("移除映射", role: .destructive) {
-                guard let mapping = library.remoteMappings.first(where: { $0.id == library.selectedRemoteMapID }) else { return }
                 RemoteMounts.shared.release(mapping, then: {
-                    library.remoteMappings.removeAll { $0.id == mapping.id }
+                    library.remoteMappings.removeAll { $0 == mapping }
                     if library.selectedRemoteMapID == mapping.id {
-                        library.selectedRemoteMapID = nil
-                        editing = nil
+                        library.selectedRemoteMapID = library.remoteMappings.first?.id
+                        select(library.selectedRemoteMapID)
                     }
                 })
             }
             Button("取消", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("服务器上的文件与共享的 SSH 连接会保留。")
         }
+    }
+
+    private func consumeNewMappingRequest() {
+        guard library.newRemoteMapRequest > 0 else { return }
+        library.newRemoteMapRequest = 0
+        beginNew()
     }
 
     private func select(_ id: UUID?) {
@@ -88,6 +111,7 @@ struct RemoteMappingsPreferences: View {
 }
 
 private struct RemoteMappingEditor: View {
+    @Environment(\.appTheme) private var theme
     @Bindable private var library = Library.shared
     @State private var draft: RemoteMapping
     @State private var path: String
@@ -97,6 +121,7 @@ private struct RemoteMappingEditor: View {
     @State private var error: String?
     @State private var saved: RemoteMapping?
     @State private var previousMount: RemoteMountConfiguration?
+    @State private var prefillTask: Task<Void, Never>?
     let save: (RemoteMapping) -> Void
     let duplicate: (RemoteMapping) -> Void
 
@@ -117,16 +142,16 @@ private struct RemoteMappingEditor: View {
                     }
                     HStack {
                         TextField("SFTP 或 SCP 地址", text: $pasted).accessibilityLabel("SFTP 或 SCP 地址")
-                        Button("填入", action: prefill).disabled(pasted.isEmpty)
+                        Button("填入", action: prefill).settingsShortcut(.fillRemoteAddress).disabled(pasted.isEmpty)
                     }
                     HStack {
                         TextField("远程根目录", text: $path).accessibilityLabel("远程根目录")
-                        Button("浏览服务器…") { browsing = true }.disabled(!library.sshConnections.contains { $0.id == draft.connectionID })
+                        Button("浏览服务器…") { browsing = true }.settingsShortcut(.browseRemoteFolder).disabled(!library.sshConnections.contains { $0.id == draft.connectionID })
                     }
                 }
                 Section("本机配对") {
-                    Button(draft.localRoot?.url.path ?? "选择本机目录…", action: chooseLocal)
-                    if draft.localRoot != nil { Button("清除本机配对") { draft.localRoot = nil } }
+                    Button(draft.localRoot?.url.path ?? "选择本机目录…", action: chooseLocal).settingsShortcut(.choosePairedFolder)
+                    if draft.localRoot != nil { Button("清除本机配对") { draft.localRoot = nil }.settingsShortcut(.clearPairedFolder) }
                     if let root = draft.localRoot?.url, let remote = try? RemotePath(path), let example = try? remote.appending("交付") {
                         LabeledContent("匹配示例") {
                             VStack(alignment: .leading) {
@@ -164,50 +189,57 @@ private struct RemoteMappingEditor: View {
                         TextField("卷名称", text: Binding(get: { draft.mount?.volumeName ?? "" }, set: { draft.mount?.volumeName = $0 }))
                         Toggle("连接成功时自动挂载", isOn: Binding(get: { draft.mount?.automatically == true },
                                                                      set: { draft.mount?.automatically = $0 }))
-                        Button(draft.mount?.mountPoint?.path ?? "选择挂载点…", action: chooseMountPoint)
-                        if draft.mount?.mountPoint != nil { Button("使用应用默认挂载点") { draft.mount?.mountPoint = nil } }
+                        Button(draft.mount?.mountPoint?.path ?? "选择挂载点…", action: chooseMountPoint).settingsShortcut(.chooseMountPoint)
+                        if draft.mount?.mountPoint != nil { Button("使用应用默认挂载点") { draft.mount?.mountPoint = nil }.settingsShortcut(.resetMountPoint) }
                     }
                     if draft.mount != nil || current?.mount != nil {
                         LabeledContent("挂载能力", value: mounts.provider.title)
                         if let current, let url = mounts.verifiedLocation(current) {
                             LabeledContent("实际挂载路径", value: url.path).textSelection(.enabled)
-                            Button("在访达中打开") { mounts.openInFinder(current) }
-                            Button("推出") { mounts.release(current) }
+                            Button("在访达中打开") { mounts.openInFinder(current) }.settingsShortcut(.openRemoteVolume)
+                            Button("推出") { mounts.release(current) }.settingsShortcut(.ejectRemoteVolume)
                         } else if let current, current.mount != nil {
                             let status = mounts.displayStatus(for: current)
                             let waiting = mounts.releasing.contains(current.id)
                             let savedConfiguration = current == draft && current.remoteRoot.absolute == path
                             Text(waiting ? "正在断开或推出" : status.label).font(.caption).foregroundStyle(.secondary)
                             if mounts.canEject(current) {
-                                Button("推出") { mounts.release(current) }
+                                Button("推出") { mounts.release(current) }.settingsShortcut(.ejectRemoteVolume)
                             } else {
                                 if !savedConfiguration {
                                     Text("保存更改后可挂载。").font(.caption).foregroundStyle(.secondary)
                                 }
-                                Button("挂载") { mounts.mount(current) }
+                                Button("挂载") { mounts.mount(current) }.settingsShortcut(.mountRemoteVolume)
                                     .disabled(!savedConfiguration || mounts.mountIssue(current) != nil)
                             }
                         }
                         if !mounts.provider.available {
-                            Button("重新检查挂载组件") { mounts.refresh(library.remoteMappings) }
+                            Button("重新检查挂载组件") { mounts.refresh(library.remoteMappings) }.settingsShortcut(.refreshMountProvider)
                         }
                     }
                 }
-            }.formStyle(.grouped)
-            Divider()
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(theme == .standard ? .automatic : .hidden)
+            .background(theme.windowColor)
+            PreferencesSeparator()
             HStack {
                 if let error { Text(error).foregroundStyle(.red) }
                 else if saved == draft, saved?.remoteRoot.absolute == path { Text("已保存").foregroundStyle(.secondary) }
                 Spacer()
                 if library.remoteMappings.contains(where: { $0.id == draft.id }) {
-                    Button("复制配置") { duplicate(draft) }
+                    Button("复制配置") { duplicate(draft) }.settingsShortcut(.duplicateRemoteMapping)
                 }
                 Button("测试连接…") {
                     testingConnection = library.sshConnections.first { $0.id == draft.connectionID }
-                }.disabled((try? RemotePath(path)) == nil || !library.sshConnections.contains { $0.id == draft.connectionID })
-                Button("保存映射", action: commit)
-            }.padding(12)
+                }.settingsShortcut(.testRemoteMapping).disabled((try? RemotePath(path)) == nil || !library.sshConnections.contains { $0.id == draft.connectionID })
+                Button("保存映射", action: commit).settingsShortcut(.saveRemoteMapping)
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(theme.controlColor)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(isPresented: $browsing) {
             SFTPRootPicker(connection: draft.connectionID, initial: try? RemotePath(path)) { path = $0.absolute }
         }
@@ -215,6 +247,7 @@ private struct RemoteMappingEditor: View {
             SSHConnectionEditor(connection: connection, testRoot: path).frame(minWidth: 500, minHeight: 300)
         }
         .onAppear { RemoteMounts.shared.refresh(library.remoteMappings) }
+        .onDisappear { prefillTask?.cancel() }
     }
 
     private func prefill() {
@@ -223,17 +256,23 @@ private struct RemoteMappingEditor: View {
             let requestedText = pasted
             let existingSelection = draft.connectionID
             let connections = library.sshConnections
-            Task {
-                let matches = await Task.detached {
-                    connections.filter { connection in
-                        guard let endpoint = try? connection.resolve(cancel: CancellationFlag()) else { return false }
-                        return address.matches(connection: connection, endpoint: endpoint)
-                    }
-                }.value
-                guard requestedText == pasted, existingSelection == draft.connectionID else { return }
-                let selected = matches.count == 1 ? matches.first : matches.first(where: { $0.id == existingSelection })
+            let currentPath = path
+            prefillTask?.cancel()
+            let flag = CancellationFlag()
+            prefillTask = Task {
+                let matches = await withTaskCancellationHandler {
+                    await Task.detached {
+                        connections.filter { connection in
+                            guard !flag.isCancelled, let endpoint = try? connection.resolve(cancel: flag) else { return false }
+                            return address.matches(connection: connection, endpoint: endpoint)
+                        }
+                    }.value
+                } onCancel: { flag.cancel() }
+                guard !Task.isCancelled, requestedText == pasted, existingSelection == draft.connectionID, path == currentPath else { return }
+                let currentMatches = matches.filter { library.sshConnections.contains($0) }
+                let selected = currentMatches.count == 1 ? currentMatches.first : currentMatches.first(where: { $0.id == existingSelection })
                 guard let selected else {
-                    error = matches.isEmpty ? "请先保存匹配该地址的 SSH 连接。" : "多个连接符合该地址。请选择要使用的连接，再填入。"
+                    error = currentMatches.isEmpty ? "请先保存匹配该地址的 SSH 连接。" : "多个连接符合该地址。请选择要使用的连接，再填入。"
                     return
                 }
                 draft.connectionID = selected.id

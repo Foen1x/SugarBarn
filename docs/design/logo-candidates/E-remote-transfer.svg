@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="Macosplorer 远程互传">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#fef4d8"/><stop offset="1" stop-color="#dddbc4"/>
+    </linearGradient>
+    <linearGradient id="outline" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffffff" stop-opacity=".78"/><stop offset="1" stop-color="#ffffff" stop-opacity=".12"/>
+    </linearGradient>
+  </defs>
+  <rect x="17" y="23" width="222" height="222" rx="50" fill="#0b1026" opacity=".11"/>
+  <rect x="15" y="16" width="226" height="226" rx="51" fill="#0b1026" opacity=".2"/>
+  <rect x="14" y="13" width="228" height="228" rx="52" fill="url(#tile)"/>
+  <rect x="15" y="14" width="226" height="226" rx="51" fill="none" stroke="url(#outline)" stroke-width="1.4"/>
+  <defs>
+      <linearGradient id="left" x2=".3" y2="1">
+        <stop stop-color="#3a9d85"/><stop offset="1" stop-color="#21705d"/>
+      </linearGradient>
+      <linearGradient id="right" x2=".3" y2="1">
+        <stop stop-color="#335b69"/><stop offset="1" stop-color="#1f434f"/>
+      </linearGradient>
+    </defs>
+    <path d="M49 69a12 12 0 0 1 12-12h27c7 0 11 3 15 8l7 7h36a13 13 0 0 1 13 13v19h-41a31 31 0 0 0-31 31v8H62a13 13 0 0 1-13-13z" fill="#a2aaa0" opacity=".45" transform="translate(0 5)"/>
+    <path d="M49 69a12 12 0 0 1 12-12h27c7 0 11 3 15 8l7 7h36a13 13 0 0 1 13 13v19h-41a31 31 0 0 0-31 31v8H62a13 13 0 0 1-13-13z" fill="url(#left)"/>
+    <path d="M97 171h40a31 31 0 0 0 31-31v-27h25a14 14 0 0 1 14 14v58a14 14 0 0 1-14 14h-82a14 14 0 0 1-14-14z" fill="#a2aaa0" opacity=".5" transform="translate(0 5)"/>
+    <path d="M97 171h40a31 31 0 0 0 31-31v-27h25a14 14 0 0 1 14 14v58a14 14 0 0 1-14 14h-82a14 14 0 0 1-14-14z" fill="url(#right)"/>
+    <path d="M104 137h50m-39-11-11 11 11 11m26-23 13 12-13 12" fill="none" stroke="#1f685b" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M65 83h24m93 89h10" fill="none" stroke="#c8f5db" stroke-opacity=".9" stroke-width="5" stroke-linecap="round"/>
+</svg>

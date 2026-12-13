@@ -12,8 +12,12 @@ final class BrowserTab: Identifiable {
     var onRight = false
     var split = false
 
-    init(_ location: LocationReference?, hidden: Bool) {
-        left = Pane(location: location, showHidden: hidden)
+    convenience init(_ location: LocationReference?, hidden: Bool) {
+        self.init(initial: Pane.HistoryLocation(location: location), hidden: hidden)
+    }
+
+    init(initial: Pane.HistoryLocation, hidden: Bool) {
+        left = Pane(initial: initial, showHidden: hidden)
     }
 
     var active: Pane { onRight && split ? right ?? left : left }
@@ -67,6 +71,9 @@ final class Browser {
     var batchRename: BatchRenameRequest?
     var advancedSearchRequest: AdvancedSearchRequest?
     var dragMessage: String?
+    @ObservationIgnored weak var window: NSWindow?
+    @ObservationIgnored private var windowFrameBeforeMaximizing: NSRect?
+    @ObservationIgnored private var maximizedWindowFrame: NSRect?
     @ObservationIgnored private var preview: FilePreview?
 
     init() {
@@ -74,7 +81,7 @@ final class Browser {
             restoreWorkspace(currentNamedLayout(in: snapshot))
         }
         if tabs.isEmpty {
-            let initial = library.settings.startup == .home ? nil : library.settings.startupFolder ?? defaultLocation
+            let initial = library.settings.startupFolder ?? defaultLocation
             let tab = BrowserTab(initial, hidden: library.settings.hidden)
             tabs = [tab]
             activeID = tab.id
@@ -88,26 +95,30 @@ final class Browser {
     var pane: Pane { tab.active }
     var other: Pane? { tab.opposite }
     var settings: Preferences { library.settings }
+    var selectedFileIconTheme: FileIconTheme { FileIconThemeStore.shared.selection(settings.selectedFileIconTheme) }
 
     func saveWorkspace() {
         library.workspace = currentNamedLayout(in: workspaceSnapshot())
     }
 
     func openTab(_ location: LocationReference?, activate: Bool = true) {
-        let tab = BrowserTab(location, hidden: settings.hidden)
+        openTab(at: Pane.HistoryLocation(location: location), activate: activate)
+    }
+
+    func openTab(at location: Pane.HistoryLocation, activate: Bool = true) {
+        let tab = BrowserTab(initial: location, hidden: settings.hidden)
         tabs.append(tab)
         if activate { activateTab(tab) } else { saveWorkspace() }
     }
 
     func newTab() {
-        if let remote = pane.remoteLocation {
-            openTab(nil)
-            navigateRemote(remote)
-            return
-        }
-        let library = pane.resourceLibrary
-        openTab(library == nil ? pane.location : nil)
-        if let library { openResourceLibrary(library) }
+        let initial = settings.newTabLocation == .folder
+            ? Pane.HistoryLocation(location: settings.newTabFolder ?? defaultLocation)
+            : tab.left.currentHistoryLocation
+        let next = BrowserTab(initial: initial, hidden: settings.hidden)
+        let index = tabs.firstIndex { $0.id == activeID }.map { $0 + 1 } ?? tabs.count
+        tabs.insert(next, at: index)
+        activateTab(next)
     }
 
     func activateTab(_ target: BrowserTab) {
@@ -121,9 +132,13 @@ final class Browser {
         activateTab(tabs[(index + delta + tabs.count) % tabs.count])
     }
 
-    func closeTab(_ target: BrowserTab) {
+    func closeTab(_ target: BrowserTab, keepWindow: Bool = false) {
         guard let index = tabs.firstIndex(where: { $0.id == target.id }) else { return }
         if tabs.count == 1 {
+            if !keepWindow, let window {
+                window.performClose(nil)
+                return
+            }
             let replacement = BrowserTab(defaultLocation, hidden: settings.hidden)
             tabs = [replacement]
             activateTab(replacement)
@@ -136,17 +151,14 @@ final class Browser {
 
     func toggleSplit() {
         if tab.split {
-            if tab.onRight {
-                if let remote = tab.right?.remoteLocation { tab.left.navigate(remote: remote) }
-                else if let id = tab.right?.resourceLibraryID { tab.left.navigate(toLibrary: id) }
-                else { tab.left.navigate(tab.right?.location) }
+            if tab.onRight, let right = tab.right {
+                tab.left.navigate(right.currentHistoryLocation)
             }
             tab.split = false
             tab.onRight = false
+            tab.right = nil
         } else {
-            tab.right = Pane(location: tab.left.location, showHidden: settings.hidden)
-            if let id = tab.left.resourceLibraryID { tab.right?.navigate(toLibrary: id) }
-            if let remote = tab.left.remoteLocation { tab.right?.navigate(remote: remote) }
+            tab.right = Pane(initial: tab.left.currentHistoryLocation, showHidden: settings.hidden)
             tab.onRight = false
             tab.split = true
         }
@@ -192,6 +204,43 @@ final class Browser {
         navigate(LocationReference(url), focusFiles: focusFiles)
     }
 
+    func showRecentFiles() {
+        pane.navigateToRecentFiles()
+        focus(.files)
+        saveWorkspace()
+    }
+
+    @discardableResult
+    func stepHistory(backward: Bool) -> Bool {
+        let entries = backward ? pane.historyBack : pane.historyForward
+        guard let index = entries.first?.0 else { return false }
+        goHistory(index)
+        return true
+    }
+
+    func toggleWindowMaximized() {
+        guard let window, !window.styleMask.contains(.fullScreen),
+              let screen = window.screen ?? NSScreen.main else { return }
+        if let previous = windowFrameBeforeMaximizing, let maximized = maximizedWindowFrame,
+           window.frame.integral == maximized.integral {
+            windowFrameBeforeMaximizing = nil
+            maximizedWindowFrame = nil
+            if NSScreen.screens.contains(where: { $0.visibleFrame.contains(previous) }) {
+                window.setFrame(previous, display: true)
+            } else {
+                let visible = screen.visibleFrame
+                let size = NSSize(width: min(previous.width, visible.width), height: min(previous.height, visible.height))
+                window.setFrame(NSRect(x: min(max(previous.minX, visible.minX), visible.maxX - size.width),
+                                       y: min(max(previous.minY, visible.minY), visible.maxY - size.height),
+                                       width: size.width, height: size.height), display: true)
+            }
+        } else {
+            windowFrameBeforeMaximizing = window.frame
+            window.setFrame(screen.visibleFrame, display: true)
+            maximizedWindowFrame = window.frame
+        }
+    }
+
     func goHistory(_ index: Int, pane: Pane? = nil) {
         (pane ?? self.pane).jump(index)
         focus(.files)
@@ -230,20 +279,52 @@ final class Browser {
         }
     }
 
-    func openAddress(_ input: String) -> Bool {
-        if handleRemoteAddress(input) { return true }
-        let expanded = (input.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { showError("无法打开路径", "请输入绝对路径或以 ~/ 开头的路径。"); return false }
+    func openAddress(_ input: String) async throws {
+        try Task.checkCancellation()
+        if !input.isEmpty, input.utf8.elementsEqual(editableAddress.utf8) { return }
+        let address = input.hasPrefix("/") || input.hasPrefix("~/") || input.contains(":/")
+            ? input : input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if try await handleRemoteAddress(address) { return }
+        let expanded = (address as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { throw FileProblem("请输入绝对路径或以 ~/ 开头的路径。") }
         let url = URL(fileURLWithPath: expanded).standardizedFileURL
-        do {
-            let entry = try FileEntry(url)
-            _ = try FileIdentity(url)
-            if entry.browsable { go(url) } else { open([entry]) }
-            return true
-        } catch {
-            showError("无法打开路径", "\(url.path)\n\(error.localizedDescription)")
-            return false
+        if let current = pane.directory, current.standardizedFileURL.path == url.path { return }
+        let entry = try FileEntry(url)
+        _ = try FileIdentity(url)
+        if entry.browsable { go(url) } else { open([entry]) }
+    }
+
+    var editableAddress: String {
+        pane.remoteLocation?.path.absolute ?? pane.directory?.path ?? pane.location?.url.path ?? ""
+    }
+
+    var addressLeaf: String {
+        if let remote = pane.remoteLocation { return remote.path.components.last ?? "/" }
+        guard let url = pane.directory ?? pane.location?.url else { return "" }
+        return url.path == "/" ? "/" : url.lastPathComponent
+    }
+
+    func copyAddress() {
+        guard !editableAddress.isEmpty else { return }
+        guard let remote = pane.remoteLocation, let mapping = pane.remoteMapping else {
+            copyText(editableAddress)
+            return
         }
+        if let endpoint = RemoteSessions.shared.endpoint(for: mapping),
+           let address = RemoteAddress.url(scheme: "sftp", endpoint: endpoint, path: remote.path) {
+            copyText(address)
+            return
+        }
+        guard let connection = library.sshConnections.first(where: { $0.id == mapping.connectionID }) else {
+            copyText(remote.path.absolute)
+            return
+        }
+        if connection.source == .openSSH {
+            copyText(connection.alias + ":" + remote.path.absolute)
+        } else if let address = RemoteAddress.url(scheme: "sftp", host: connection.host, port: connection.port,
+                                                 account: connection.account, path: remote.path) {
+            copyText(address)
+        } else { copyText(remote.path.absolute) }
     }
 
     func open(_ entries: [FileEntry]) {

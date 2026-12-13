@@ -1,64 +1,95 @@
 import AppKit
 import FileCore
 import SwiftUI
-import ServiceManagement
 
 struct RemotePreferences: View {
     @Bindable private var library = Library.shared
+    @Environment(\.appTheme) private var theme
     @State private var draft: SSHConnection?
     @State private var confirmingRemoval = false
     @State private var error: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("远程位置设置", selection: $library.editingRemoteMaps) {
-                Text("SSH 连接").tag(false)
-                Text("目录映射").tag(true)
-            }.pickerStyle(.segmented).frame(width: 245).padding(10)
-            Divider()
+            HStack(spacing: 4) {
+                sectionButton("SSH 连接", icon: "server.rack", mappings: false)
+                    .settingsShortcut(.showSSHConnections)
+                sectionButton("目录映射", icon: "folder.badge.gearshape", mappings: true)
+                    .settingsShortcut(.showRemoteMappings)
+            }
+            .padding(3)
+            .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 8))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(theme.controlColor)
+            PreferencesSeparator()
             if library.editingRemoteMaps { RemoteMappingsPreferences() }
             else { connections }
 
-            Divider()
-            RemoteLoginLaunch().padding(.horizontal, 14).padding(.vertical, 8)
         }
+        .background(theme.surfaceColor)
+    }
+
+    private func sectionButton(_ title: String, icon: String, mappings: Bool) -> some View {
+        let selected = library.editingRemoteMaps == mappings
+        return Button { library.editingRemoteMaps = mappings } label: {
+            Label(title, systemImage: icon)
+                .font(.callout.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 11).padding(.vertical, 6)
+                .background(selected ? theme.selectionColor() : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var connections: some View {
         HSplitView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("SSH 连接").font(.headline)
+            RemoteSettingsList("SSH 连接", createLabel: "新建连接", removeLabel: "移除连接",
+                               canRemove: library.selectedSSHConnectionID != nil,
+                               shortcuts: (.addSSHConnection, .removeSSHConnection), create: beginNew, remove: { confirmingRemoval = true }) {
                 List(library.sshConnections, selection: $library.selectedSSHConnectionID) { connection in
-                    Label(connection.name, systemImage: "network").tag(connection.id)
+                    RemoteSettingsRow(title: connection.name,
+                                      subtitle: connection.source == .openSSH ? connection.alias : connection.host,
+                                      icon: "network").tag(connection.id)
                 }
-                .onAppear { draft = library.sshConnections.first { $0.id == library.selectedSSHConnectionID } }
-                .onChange(of: library.selectedSSHConnectionID) { _, id in
-                    if let id { draft = library.sshConnections.first { $0.id == id } }
+                .listStyle(.sidebar).scrollContentBackground(.hidden)
+                .overlay(alignment: .topLeading) {
+                    if library.sshConnections.isEmpty {
+                        Text("暂无 SSH 连接").font(.callout).foregroundStyle(.secondary)
+                            .padding(.horizontal, 14).padding(.top, 12)
+                            .allowsHitTesting(false)
+                    }
                 }
-                HStack {
-                    Button("新建连接", systemImage: "plus") {
-                        library.selectedSSHConnectionID = nil
-                        draft = SSHConnection()
-                    }.labelStyle(.iconOnly)
-                    Button("移除连接", systemImage: "minus") { confirmingRemoval = true }
-                        .labelStyle(.iconOnly).disabled(library.selectedSSHConnectionID == nil)
-                    Spacer()
-                }.buttonStyle(.borderless)
-                if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }
-            .padding(12).frame(minWidth: 160, idealWidth: 180)
             if let draft {
-                SSHConnectionEditor(connection: draft, onSave: save).id(draft.id)
-                    .frame(minWidth: 480)
+                VStack(spacing: 0) {
+                    RemoteSettingsHeading(title: draft.name.isEmpty ? "新建 SSH 连接" : draft.name, icon: "network")
+                    SSHConnectionEditor(connection: draft, onSave: save).id(draft.id)
+                }
+                .frame(minWidth: 430, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 ContentUnavailableView {
                     Label("SSH 连接", systemImage: "network")
                 } description: {
                     Text("选择已有的连接，或新建连接供远程映射使用。")
                 } actions: {
-                    Button("新建连接") { draft = SSHConnection() }
+                    Button("新建连接", systemImage: "plus", action: beginNew).buttonStyle(.borderedProminent)
                 }
+                .frame(minWidth: 430, maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            if let id = library.selectedSSHConnectionID {
+                if draft?.id != id { draft = library.sshConnections.first { $0.id == id } }
+            } else if draft == nil {
+                draft = library.sshConnections.first
+                library.selectedSSHConnectionID = draft?.id
+            }
+        }
+        .onChange(of: library.selectedSSHConnectionID) { _, id in
+            if let id { draft = library.sshConnections.first { $0.id == id } }
         }
         .onChange(of: library.sshConnections) { _, connections in
             if let selection = library.selectedSSHConnectionID, !connections.contains(where: { $0.id == selection }) {
@@ -66,10 +97,18 @@ struct RemotePreferences: View {
                 draft = nil
             }
         }
-        .confirmationDialog("移除这个连接？", isPresented: $confirmingRemoval) {
-            Button("移除连接", role: .destructive, action: remove)
+        .confirmationDialog("移除这个连接？", isPresented: $confirmingRemoval, presenting: draft) { connection in
+            Button("移除连接", role: .destructive) { remove(connection) }
             Button("取消", role: .cancel) {}
         }
+        .alert("无法移除连接", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("好", role: .cancel) { error = nil }
+        } message: { Text(error ?? "") }
+    }
+
+    private func beginNew() {
+        library.selectedSSHConnectionID = nil
+        draft = SSHConnection()
     }
 
     private func save(_ connection: SSHConnection) {
@@ -82,8 +121,12 @@ struct RemotePreferences: View {
         library.selectedSSHConnectionID = connection.id
     }
 
-    private func remove() {
-        guard let id = library.selectedSSHConnectionID, let item = library.sshConnections.first(where: { $0.id == id }) else { return }
+    private func remove(_ item: SSHConnection) {
+        let id = item.id
+        guard library.sshConnections.contains(item) else {
+            error = "连接已变更，请重新选择。"
+            return
+        }
         if library.remoteMappings.contains(where: { $0.connectionID == id }) {
             error = "该连接仍用于目录映射，请先更换相关映射的连接。"
             return
@@ -93,8 +136,10 @@ struct RemotePreferences: View {
             let trust = RemoteAuthentication.trustDirectory(for: id)
             if FileManager.default.fileExists(atPath: trust.path) { try FileManager.default.removeItem(at: trust) }
             library.sshConnections.removeAll { $0.id == id }
-            library.selectedSSHConnectionID = nil
-            draft = nil
+            if library.selectedSSHConnectionID == id {
+                draft = library.sshConnections.first
+                library.selectedSSHConnectionID = draft?.id
+            }
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -102,36 +147,86 @@ struct RemotePreferences: View {
     }
 }
 
-private struct RemoteLoginLaunch: View {
-    @State private var status = SMAppService.mainApp.status
-    @State private var issue: String?
+struct RemoteSettingsList<Content: View>: View {
+    @Environment(\.appTheme) private var theme
+    let title: String
+    let createLabel: String
+    let removeLabel: String
+    let canCreate: Bool
+    let canRemove: Bool
+    let shortcuts: (create: SettingsShortcut, remove: SettingsShortcut)
+    let create: () -> Void
+    let remove: () -> Void
+    let content: Content
+
+    init(_ title: String, createLabel: String, removeLabel: String, canCreate: Bool = true, canRemove: Bool,
+         shortcuts: (create: SettingsShortcut, remove: SettingsShortcut), create: @escaping () -> Void,
+         remove: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.createLabel = createLabel
+        self.removeLabel = removeLabel
+        self.canCreate = canCreate
+        self.canRemove = canRemove
+        self.shortcuts = shortcuts
+        self.create = create
+        self.remove = remove
+        self.content = content()
+    }
 
     var body: some View {
-        HStack {
-            Toggle("登录时打开 Macosplorer", isOn: Binding(get: {
-                status == .enabled || status == .requiresApproval
-            }, set: { enabled in
-                do {
-                    if enabled { try SMAppService.mainApp.register() }
-                    else { try SMAppService.mainApp.unregister() }
-                    issue = nil
-                } catch { issue = error.localizedDescription }
-                status = SMAppService.mainApp.status
-            }))
-            if status == .requiresApproval {
-                Button("在系统设置中批准…") { SMAppService.openSystemSettingsLoginItems() }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button(createLabel, systemImage: "plus", action: create)
+                    .settingsShortcut(shortcuts.create).disabled(!canCreate).help(createLabel)
+                Button(removeLabel, systemImage: "trash", action: remove)
+                    .settingsShortcut(shortcuts.remove).disabled(!canRemove).help(removeLabel)
             }
-            Spacer()
-            if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
+            .labelStyle(.iconOnly).buttonStyle(.borderless)
+            .padding(.horizontal, 14).frame(height: 44)
+            PreferencesSeparator()
+            content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .onAppear { status = SMAppService.mainApp.status }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            status = SMAppService.mainApp.status
-        }
+        .frame(minWidth: 185, idealWidth: 215, maxWidth: 255, maxHeight: .infinity, alignment: .topLeading)
+        .background(theme.sidebarBackground)
+    }
+}
+
+struct RemoteSettingsRow: View {
+    let title: String
+    let subtitle: String
+    let icon: String
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).lineLimit(1)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+        } icon: { Image(systemName: icon) }
+            .padding(.vertical, 3)
+    }
+}
+
+struct RemoteSettingsHeading: View {
+    @Environment(\.appTheme) private var theme
+    let title: String
+    let icon: String
+
+    var body: some View {
+        Label(title, systemImage: icon)
+            .font(.title3.weight(.semibold)).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20).frame(height: 44)
+            .background(theme.windowColor)
+            .overlay(alignment: .bottom) { PreferencesSeparator() }
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
 struct SSHConnectionEditor: View {
+    @Environment(\.appTheme) private var theme
     private let onSave: ((SSHConnection) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var draft: SSHConnection
@@ -175,12 +270,12 @@ struct SSHConnectionEditor: View {
                         status("SFTP 浏览", result.probe.sftp)
                         status("指定根目录", result.probe.root)
                         if result.hostChanged {
-                            Button("核对新主机指纹…") { startTest(reviewNewKey: true) }
+                            Button("核对新主机指纹…") { startTest(reviewNewKey: true) }.settingsShortcut(.reviewSSHHostKey)
                         }
                         if let challenge = result.challenge {
                             LabeledContent("主机", value: challenge.host).textSelection(.enabled)
                             LabeledContent("主机指纹", value: challenge.fingerprint).textSelection(.enabled)
-                            Button("确认指纹…") { pendingApproval = challenge }
+                            Button("确认指纹…") { pendingApproval = challenge }.settingsShortcut(.confirmSSHHostKey)
                         }
                     }
                 }
@@ -191,12 +286,14 @@ struct SSHConnectionEditor: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(theme == .standard ? .automatic : .hidden)
+            .background(theme.windowColor)
             .disabled(testing)
-            Divider()
+            PreferencesSeparator()
             HStack {
                 if testing {
                     ProgressView().controlSize(.small)
-                    Button("停止测试") { cancellation.cancel(); testing = false }
+                    Button("停止测试") { cancellation.cancel(); testing = false }.settingsShortcut(.stopSSHTest)
                 } else if let error {
                     Text(error).foregroundStyle(.red).textSelection(.enabled)
                 } else if saved == draft, savedRemember == remember, password.isEmpty {
@@ -204,12 +301,16 @@ struct SSHConnectionEditor: View {
                 }
                 Spacer()
                 if onSave == nil { Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction) }
-                Button("测试连接") { startTest() }.disabled(testing)
+                Button("测试连接") { startTest() }.settingsShortcut(.testSSHConnection).disabled(testing)
                 if onSave != nil {
-                    Button("保存连接", action: save).disabled(testing || resolvedInput != endpointInputID)
+                    Button("保存连接", action: save).settingsShortcut(.saveSSHConnection).disabled(testing || resolvedInput != endpointInputID)
+                        .buttonStyle(.borderedProminent)
                 }
-            }.padding(12)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(theme.controlColor)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: endpointInputID) {
             if onSave == nil { startTest() }
             else { await refreshEffective() }
@@ -235,7 +336,7 @@ struct SSHConnectionEditor: View {
             TextField("连接名称", text: $draft.name).accessibilityLabel("连接名称")
             Picker("来源", selection: $draft.source) {
                 ForEach(SSHConnection.Source.allCases) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).accessibilityLabel("连接来源")
+            }.pickerStyle(.menu).accessibilityLabel("连接来源")
             if draft.source == .openSSH {
                 TextField("SSH Host 别名", text: $draft.alias)
                     .accessibilityLabel("SSH Host 别名")
@@ -256,10 +357,11 @@ struct SSHConnectionEditor: View {
         Section("认证") {
             Picker("认证方式", selection: $draft.authentication) {
                 ForEach(SSHConnection.Authentication.allCases) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).accessibilityLabel("认证方式")
+            }.pickerStyle(.menu).accessibilityLabel("认证方式")
             if draft.authentication == .key {
                 LabeledContent("私钥") {
                     Button(draft.identityFile?.path ?? "选择…", action: chooseKey)
+                        .settingsShortcut(.chooseSSHKey)
                         .lineLimit(1).truncationMode(.middle)
                 }
                 SecureField("私钥口令（可选，在本次运行中记住）", text: $password)
