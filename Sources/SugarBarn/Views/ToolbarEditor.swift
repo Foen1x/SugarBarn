@@ -38,7 +38,7 @@ struct ToolbarEditor: View {
                                 }.labelStyle(.iconOnly).disabled(draft.items.contains { $0.key == key })
                             }
                         }
-                    }.buttonStyle(.borderless)
+                    }.buttonStyle(AppButtonStyle.borderless)
                     HStack {
                         Button("加分隔线") { draft.items.append(.init(kind: .separator)); reset = false }
                         Button("加弹性间距") { draft.items.append(.init(kind: .flexibleSpace)); reset = false }
@@ -82,7 +82,7 @@ struct ToolbarEditor: View {
                 draft.items.removeAll { $0.id == item.id }; reset = false
             }.labelStyle(.iconOnly)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(AppButtonStyle.borderless)
         .contentShape(Rectangle())
         .draggable(dragToken + "/" + item.id.uuidString)
         .dropDestination(for: String.self) { values, _ in

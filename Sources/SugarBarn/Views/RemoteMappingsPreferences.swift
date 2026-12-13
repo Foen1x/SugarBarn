@@ -40,9 +40,9 @@ struct RemoteMappingsPreferences: View {
                 } actions: {
                     if library.sshConnections.isEmpty {
                         Button("前往 SSH 连接", systemImage: "arrow.right") { library.editingRemoteMaps = false }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(AppButtonStyle.prominent)
                     } else {
-                        Button("新建映射", systemImage: "plus", action: beginNew).buttonStyle(.borderedProminent)
+                        Button("新建映射", systemImage: "plus", action: beginNew).buttonStyle(AppButtonStyle.prominent)
                     }
                 }
                 .frame(minWidth: 430, maxWidth: .infinity, maxHeight: .infinity)
@@ -234,7 +234,7 @@ private struct RemoteMappingEditor: View {
                     testingConnection = library.sshConnections.first { $0.id == draft.connectionID }
                 }.settingsShortcut(.testRemoteMapping).disabled((try? RemotePath(path)) == nil || !library.sshConnections.contains { $0.id == draft.connectionID })
                 Button("保存映射", action: commit).settingsShortcut(.saveRemoteMapping)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AppButtonStyle.prominent)
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             .background(theme.controlColor)
@@ -360,7 +360,7 @@ private struct SFTPRootPicker: View {
             }
             List(entries.filter(\.attributes.directory)) { entry in
                 Button { scope = entry.path } label: { Label(entry.name, systemImage: "folder") }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AppButtonStyle.plain)
             }
             HStack {
                 Spacer()

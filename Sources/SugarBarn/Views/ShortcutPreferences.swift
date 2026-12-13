@@ -108,7 +108,7 @@ private struct ShortcutRecorder: View {
                 Spacer()
                 Button("取消") { dismiss() }
                 Button("保存") { if let binding { save(binding) } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AppButtonStyle.prominent)
                     .disabled(binding == nil || message != nil)
             }
         }

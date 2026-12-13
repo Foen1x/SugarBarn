@@ -120,7 +120,7 @@ struct RemoteActionsSheet: View {
                         error = nil
                     }
                     Button("移除", role: .destructive) { removing = action }
-                }.buttonStyle(.borderless)
+                }.buttonStyle(AppButtonStyle.borderless)
             }
             if let editing {
                 HStack {

@@ -168,6 +168,7 @@ private struct ClipboardHoverStyle: ButtonStyle {
         let raised = hovering && enabled && !configuration.isPressed
         let highlighted = raised || (enabled && configuration.isPressed)
         return configuration.label
+            .foregroundStyle(theme.buttonColor)
             .opacity(enabled ? 1 : 0.45)
             .background {
                 if highlighted {

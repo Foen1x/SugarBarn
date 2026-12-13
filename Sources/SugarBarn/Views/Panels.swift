@@ -45,7 +45,7 @@ struct StackPanel: View {
                 }.listStyle(.plain)
             }
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(AppButtonStyle.borderless)
         .background(theme.controlColor)
         .background(StackDropRegion(browser: browser))
         .onDrop(of: [FileDragSelection.stackType, UTType.fileURL.identifier], delegate: StackDrop(browser: browser))
@@ -152,7 +152,7 @@ struct TerminalPanel: View {
                 } label: { Label("终端操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
                 .menuStyle(.borderlessButton).fixedSize()
                 Button("收起终端", systemImage: "chevron.down") { browser.showTerminal() }.labelStyle(.iconOnly)
-            }.font(.caption).buttonStyle(.borderless).padding(.horizontal, 8).frame(height: 29)
+            }.font(.caption).buttonStyle(AppButtonStyle.borderless).padding(.horizontal, 8).frame(height: 29)
             Divider()
             TerminalSurface(terminal: terminal, focusOnMount: browser.focusTarget == .terminal).id(ObjectIdentifier(terminal))
         }
@@ -392,11 +392,11 @@ private struct JobRow: View {
                     Spacer()
                     Text(item.state.rawValue).font(.caption).foregroundStyle(.secondary)
                     if let url = item.destination {
-                        Button("定位") { browser.showingTasks = false; browser.locate(url) }.buttonStyle(.link)
+                        Button("定位") { browser.showingTasks = false; browser.locate(url) }.buttonStyle(AppButtonStyle.link)
                     } else {
                         Button("定位来源") {
                             if let url = item.source.availableURL { browser.showingTasks = false; browser.locate(url) }
-                        }.buttonStyle(.link).disabled(item.source.availableURL == nil)
+                        }.buttonStyle(AppButtonStyle.link).disabled(item.source.availableURL == nil)
                     }
                 }
                 .padding(.vertical, 4)
@@ -436,12 +436,12 @@ private struct JobRow: View {
                     if job.bytes > 0 { Text(ByteCountFormatter.string(fromByteCount: job.bytes, countStyle: .file)).font(.caption2) }
                 }
             }
-        }.buttonStyle(.borderless).padding(.vertical, 6)
+        }.buttonStyle(AppButtonStyle.borderless).padding(.vertical, 6)
     }
 
     private func reorderButton(_ title: String, icon: String, offset: Int) -> some View {
         Button(title, systemImage: icon) { browser.operations.reorder(job, offset: offset) }
-            .labelStyle(.iconOnly).buttonStyle(.borderless).help(title)
+            .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless).help(title)
             .disabled(!browser.operations.canReorder(job, offset: offset))
     }
 

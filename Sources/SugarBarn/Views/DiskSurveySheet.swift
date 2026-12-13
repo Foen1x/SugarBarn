@@ -135,7 +135,7 @@ struct DiskSurveySheet: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AppButtonStyle.plain)
                     .help(folder.path)
                 }
             }

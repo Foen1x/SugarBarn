@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="05 目录枝">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#fbfaf1"/>
+      <stop offset=".6" stop-color="#ebece1"/>
+      <stop offset="1" stop-color="#cfdbcf"/>
+    </linearGradient>
+    <linearGradient id="folder" x1="0" y1="0" x2=".45" y2="1">
+      <stop stop-color="#339c91"/>
+      <stop offset="1" stop-color="#166a6a"/>
+    </linearGradient>
+    <linearGradient id="branch" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#348e84"/>
+      <stop offset="1" stop-color="#589789"/>
+    </linearGradient>
+    <filter id="shadow" x="-.2" y="-.2" width="1.4" height="1.45">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+  </defs>
+  <rect x="19" y="22" width="218" height="218" rx="54" fill="#23362f" opacity=".3" filter="url(#shadow)"/>
+  <rect x="18" y="17" width="220" height="220" rx="53" fill="url(#tile)"/>
+  <rect x="19" y="18" width="218" height="218" rx="52" fill="none" stroke="#fffdf4" stroke-width="1.7"/>
+  <path d="M70 111v47a20 20 0 0 0 20 20h25m-45-47a16 16 0 0 0 16 16h58"
+        fill="none" stroke="url(#branch)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M59 65h29l10 10h53a10 10 0 0 1 10 10v30a10 10 0 0 1-10 10H59a10 10 0 0 1-10-10V75a10 10 0 0 1 10-10z"
+        fill="#175750" opacity=".24" transform="translate(0 3)" filter="url(#shadow)"/>
+  <path d="M59 65h29l10 10h53a10 10 0 0 1 10 10v30a10 10 0 0 1-10 10H59a10 10 0 0 1-10-10V75a10 10 0 0 1 10-10z"
+        fill="url(#folder)"/>
+  <path d="M58 88h94" stroke="#c5f7db" stroke-opacity=".6" stroke-width="2.2" stroke-linecap="round"/>
+  <rect x="113" y="162" width="45" height="33" rx="7" fill="#ec9d70"/>
+  <path d="M126 173h18m-18 10h12" fill="none" stroke="#fff3dc" stroke-width="2.8" stroke-linecap="round"/>
+  <rect x="142" y="134" width="45" height="28" rx="7" fill="#83c6a7"/>
+  <path d="M153 145h24" stroke="#effaec" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="m190 66 9 9-9 9-9-9z" fill="#eea978"/>
+</svg>

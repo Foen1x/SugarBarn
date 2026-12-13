@@ -3,6 +3,22 @@ import FileCore
 @testable import SugarBarn
 
 final class CommandLayoutTests: XCTestCase {
+    func testDirectoryTreePrecedesDetailsInDefaultAndLegacyToolbars() throws {
+        let modes = Set(["dualBrowse", "directoryTree", "list", "icons", "columns"])
+        XCTAssertEqual(ToolbarLayout.productDefault.items.compactMap(\.key).filter(modes.contains),
+                       ["dualBrowse", "directoryTree", "list", "icons", "columns"])
+
+        let original = ToolbarLayout(style: .labeled, items: [ToolbarItem("copy"), ToolbarItem("list"), ToolbarItem("icons")])
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+        legacy.removeValue(forKey: "version")
+        let data = try JSONSerialization.data(withJSONObject: legacy)
+        var restored = try JSONDecoder().decode(ToolbarLayout.self, from: data)
+        XCTAssertEqual(restored.style, original.style)
+        XCTAssertEqual(restored.items.compactMap(\.key), ["copy", "dualBrowse", "directoryTree", "list", "icons"])
+        restored.items.removeAll { $0.key == "directoryTree" }
+        XCTAssertEqual(try JSONDecoder().decode(ToolbarLayout.self, from: JSONEncoder().encode(restored)), restored)
+    }
+
     func testToolbarOverflowsInConfiguredOrderAndReturnsToFullLayout() throws {
         let layout = ToolbarLayout(style: .labeled, items: [
             ToolbarItem("terminal"), ToolbarItem(kind: .separator), ToolbarItem("copyAcross"),

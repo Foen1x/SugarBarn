@@ -50,7 +50,7 @@ struct NetworkProxyPreferences: View {
                         Button("测试连接", action: test).settingsShortcut(.testProxy).disabled(!draft.enabled || testing)
                         if testing { ProgressView().controlSize(.small) }
                         Spacer()
-                        Button("保存", action: save).settingsShortcut(.saveProxy).buttonStyle(.borderedProminent).disabled(testing)
+                        Button("保存", action: save).settingsShortcut(.saveProxy).buttonStyle(AppButtonStyle.prominent).disabled(testing)
                     }
                     if let result {
                         Text(result).foregroundStyle(failed ? Color.red : Color.secondary)

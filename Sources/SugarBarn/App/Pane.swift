@@ -8,8 +8,17 @@ enum SearchScope: String, CaseIterable, Identifiable {
 }
 
 enum PaneViewMode: String, CaseIterable, Identifiable, Codable {
-    case details = "详情列表", icons = "图标视图", columns = "分栏视图"
+    case dualBrowse = "双窗浏览", directoryTree = "fileTree", details = "详情列表", icons = "图标视图", columns = "分栏视图"
     var id: Self { self }
+    var title: String { self == .directoryTree ? "目录树" : rawValue }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        let mode = try value.decode(String.self)
+        if mode == "目录树" { self = .dualBrowse }
+        else if let decoded = Self(rawValue: mode) { self = decoded }
+        else { throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unknown file view mode: \(mode)") }
+    }
 }
 
 enum FileGrouping: String, CaseIterable, Codable, Sendable {
@@ -85,6 +94,7 @@ enum DetailColumn: String, CaseIterable, Codable, Sendable {
 
     static let optionalColumns = allCases.filter { $0 != .check && $0 != .name }
     static let defaultColumns: Set<Self> = [.type, .size, .modified]
+    var directorySort: DirectorySort? { DirectorySort(rawValue: title) }
 }
 
 @MainActor
@@ -100,6 +110,12 @@ final class Pane: Identifiable {
     struct RowPresentation: Sendable {
         var rows: [FileEntry] = []
         var indexes: [String: Int] = [:]
+        var treeRows: [String: TreeRow]? = nil
+    }
+
+    struct TreeRow: Sendable {
+        let depth: Int
+        let expanded: Bool
     }
 
     private struct RowRequest: Sendable {
@@ -107,29 +123,73 @@ final class Pane: Identifiable {
         let source: [FileEntry]
         let filter: String
         let sort: DirectorySort?
+        let sortColumn: DetailColumn?
         let ascending: Bool
         let grouping: FileGrouping
         let folderSizes: [String: Int64]
         let keepSelection: Bool
+        let expandedDirectories: [String: [FileEntry]]?
 
         func prepare() -> RowPresentation {
             let matching = filter.isEmpty ? source : source.filter { DirectoryReader.matches($0.name, query: filter) }
-            var ordered = sort?.order(matching, ascending: ascending, folderSizes: folderSizes) ?? matching
-            if grouping == .type {
-                let groups = Dictionary(grouping: ordered, by: \.type)
-                ordered = groups.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-                    .flatMap { groups[$0] ?? [] }
+            if let expandedDirectories {
+                var rows: [FileEntry] = []
+                var indexes: [String: Int] = [:]
+                var treeRows: [String: TreeRow] = [:]
+                func append(_ entries: [FileEntry], depth: Int) {
+                    for entry in ordered(entries) where indexes[entry.id] == nil {
+                        let children = expandedDirectories[entry.id]
+                        indexes[entry.id] = rows.count
+                        rows.append(entry)
+                        treeRows[entry.id] = TreeRow(depth: depth, expanded: children != nil)
+                        if let children { append(children, depth: depth + 1) }
+                    }
+                }
+                append(matching, depth: 0)
+                return RowPresentation(rows: rows, indexes: indexes, treeRows: treeRows)
             }
-            let indexes = Dictionary(ordered.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-            return RowPresentation(rows: ordered, indexes: indexes)
+            var sortedRows = ordered(matching)
+            if grouping == .type {
+                let folders = sortedRows.filter(\.browsable)
+                let groups = Dictionary(grouping: sortedRows.filter { !$0.browsable }, by: \.type)
+                let types = groups.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                sortedRows = folders + types.flatMap { groups[$0] ?? [] }
+            }
+            let indexes = Dictionary(sortedRows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+            return RowPresentation(rows: sortedRows, indexes: indexes)
+        }
+
+        private func ordered(_ entries: [FileEntry]) -> [FileEntry] {
+            if let sortColumn { return FileDetailMetadata.order(entries, by: sortColumn, ascending: ascending) }
+            return sort?.order(entries, ascending: ascending, folderSizes: folderSizes, foldersFirst: true) ?? entries
         }
     }
     var selection: Set<String> = []
-    var viewMode: PaneViewMode = .details
-    private var folderOrder = (sort: DirectorySort.name, ascending: true)
-    private var recentFilesOrder: (sort: DirectorySort, ascending: Bool)?
+    var viewMode: PaneViewMode = .dualBrowse {
+        didSet {
+            guard oldValue != viewMode else { return }
+            if viewMode != .directoryTree { outline.reset() }
+            updateRows()
+        }
+    }
+    var dualBrowseRoot: URL? {
+        guard let directory, remoteLocation == nil, !filtersCurrentItemsOnly else { return nil }
+        if let root = currentHistoryLocation.browseRoot?.availableURL,
+           Self.isWithin(directory, root: root) { return root }
+        return directory
+    }
+    var showsDualBrowse: Bool { viewMode == .dualBrowse && dualBrowseRoot != nil }
+    var showsFileTree: Bool { viewMode == .directoryTree && directory != nil && remoteLocation == nil && !showsSource && !hasSearch }
+    private struct Order {
+        var sort = DirectorySort.name
+        var ascending = true
+        var column: DetailColumn?
+    }
+    private var folderOrder = Order()
+    private var recentFilesOrder: Order?
     var sort: DirectorySort { (isRecentFiles ? recentFilesOrder : folderOrder)?.sort ?? .name }
     var ascending: Bool { (isRecentFiles ? recentFilesOrder : folderOrder)?.ascending ?? true }
+    var sortColumn: DetailColumn? { (isRecentFiles ? recentFilesOrder : folderOrder)?.column }
     var sortsByRecentAccess: Bool { isRecentFiles && recentFilesOrder == nil }
     private(set) var grouping = FileGrouping.none
     var columnOverride: Set<DetailColumn>?
@@ -164,6 +224,11 @@ final class Pane: Identifiable {
     @ObservationIgnored private var rowRequestRevision = 0
     @ObservationIgnored private var preparingRows = false
     @ObservationIgnored private var pendingRows: RowRequest?
+    @ObservationIgnored private lazy var outline: DirectoryOutline = {
+        let outline = DirectoryOutline()
+        outline.didChange = { [weak self] in self?.updateRows() }
+        return outline
+    }()
     @ObservationIgnored private let directoryWorker = DispatchQueue(label: "com.sugarbarn.directory-read", qos: .userInitiated)
     @ObservationIgnored private var directoryRead: CancellationFlag?
     @ObservationIgnored private var readingDirectory: URL?
@@ -185,6 +250,7 @@ final class Pane: Identifiable {
         var resourceLibraryID: UUID? = nil
         var remote: RemoteLocation? = nil
         var recentFiles = false
+        var browseRoot: LocationReference? = nil
 
         @MainActor var title: String {
             if let remote {
@@ -269,8 +335,20 @@ final class Pane: Identifiable {
             && FileManager.default.isWritableFile(atPath: directory.path)
     }
 
-    func navigate(_ location: LocationReference?, selecting: Set<String> = []) {
-        navigate(HistoryLocation(location: location), selecting: selecting)
+    func navigate(_ location: LocationReference?, selecting: Set<String> = [], startsBrowseRoot: Bool = false) {
+        let previous = currentHistoryLocation.browseRoot ?? currentHistoryLocation.location
+        let root: LocationReference?
+        if !startsBrowseRoot, let location, let previous, Self.isWithin(location.url, root: previous.url) {
+            root = previous
+        } else {
+            root = nil
+        }
+        navigate(HistoryLocation(location: location, browseRoot: root == location ? nil : root), selecting: selecting)
+    }
+
+    private static func isWithin(_ url: URL, root: URL) -> Bool {
+        url.pathComponents.starts(with: root.pathComponents) ||
+            url.resolvingSymlinksInPath().pathComponents.starts(with: root.resolvingSymlinksInPath().pathComponents)
     }
 
     func navigateToRecentFiles() {
@@ -319,6 +397,7 @@ final class Pane: Identifiable {
     }
 
     private func show(_ location: HistoryLocation, selecting: Set<String>) {
+        outline.reset()
         isRecentFiles = location.recentFiles
         resourceLibraryID = location.resourceLibraryID
         remoteLocation = location.remote
@@ -357,6 +436,7 @@ final class Pane: Identifiable {
         guard observing != value else { return }
         observing = value
         if value {
+            outline.refresh(showHidden: showHidden)
             let restoreSearch = evicted || searchNeedsRefresh
             if needsObservation || evicted { observeLocation() }
             else if directoryNeedsRefresh, !isSearch || searchStopped { reload() }
@@ -369,6 +449,7 @@ final class Pane: Identifiable {
                 evicted = false
             }
         } else {
+            outline.suspend()
             let refreshPending = refreshTimer != nil
             if loading || refreshPending { directoryNeedsRefresh = true }
             refreshTimer?.cancel()
@@ -385,6 +466,7 @@ final class Pane: Identifiable {
 
     func evictListing() {
         guard !observing else { return }
+        outline.reset()
         evicted = true
         watchers = []
         directoryRows = []
@@ -453,6 +535,7 @@ final class Pane: Identifiable {
 
     func refreshContents() {
         guard observing else { return }
+        outline.refresh(showHidden: showHidden)
         if isSearch && !searchStopped { directoryNeedsRefresh = true }
         else { reload() }
         refreshSearch()
@@ -468,6 +551,7 @@ final class Pane: Identifiable {
         guard showHidden != value else { return }
         showHidden = value
         guard observing else { directoryNeedsRefresh = true; return }
+        outline.refresh(showHidden: value)
         stopListing()
         reload()
         if isSearch { beginSearch() }
@@ -636,13 +720,25 @@ final class Pane: Identifiable {
 
     func setSort(_ sort: DirectorySort, ascending: Bool, byRecentAccess: Bool = false) {
         let useRecentAccess = isRecentFiles && byRecentAccess
-        guard sortsByRecentAccess != useRecentAccess || self.sort != sort || self.ascending != ascending else { return }
+        guard sortsByRecentAccess != useRecentAccess || self.sort != sort || self.ascending != ascending || sortColumn != nil else { return }
         if isRecentFiles {
-            recentFilesOrder = useRecentAccess ? nil : (sort, ascending)
+            recentFilesOrder = useRecentAccess ? nil : Order(sort: sort, ascending: ascending)
         } else {
-            folderOrder = (sort, ascending)
+            folderOrder = Order(sort: sort, ascending: ascending)
         }
         updateRows()
+    }
+
+    func setSort(column: DetailColumn, ascending: Bool) {
+        guard column != .check else { return }
+        if let sort = column.directorySort {
+            setSort(sort, ascending: ascending)
+        } else if sortColumn != column || self.ascending != ascending {
+            let order = Order(ascending: ascending, column: column)
+            if isRecentFiles { recentFilesOrder = order }
+            else { folderOrder = order }
+            updateRows()
+        }
     }
 
     func setGrouping(_ grouping: FileGrouping) {
@@ -799,11 +895,13 @@ final class Pane: Identifiable {
         let request = RowRequest(
             revision: rowRequestRevision, source: isSearch ? searchRows : directoryRows,
             filter: scope == .current ? query : "", sort: sortsByRecentAccess ? nil : sort,
+            sortColumn: sortColumn,
             ascending: ascending, grouping: grouping,
             folderSizes: sort == .size && Library.shared.settings.cachesFolderSizes == true ? FolderSizeCache.shared.cachedSizes : [:],
-            keepSelection: keepSelection
+            keepSelection: keepSelection, expandedDirectories: showsFileTree ? outline.entries : nil
         )
-        if request.source.count < 512 {
+        if request.sortColumn == nil, request.source.count < 512,
+           (request.expandedDirectories?.values.reduce(0) { $0 + $1.count } ?? 0) < 512 {
             pendingRows = nil
             applyRows(request.prepare(), for: request)
         } else {
@@ -876,6 +974,11 @@ final class Pane: Identifiable {
 
     func select(_ url: URL) {
         select(paths: [url.path])
+    }
+
+    func setTreeExpanded(_ entry: FileEntry, expanded: Bool) {
+        guard observing, showsFileTree, entry.browsable, presentation.indexes[entry.id] != nil else { return }
+        outline.setExpanded(entry, expanded: expanded, showHidden: showHidden)
     }
 
     func conditionCandidates(includeFilteredOut: Bool) -> [FileEntry] {

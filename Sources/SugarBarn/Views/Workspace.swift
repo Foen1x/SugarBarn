@@ -17,7 +17,9 @@ struct Workspace: View {
     private var bottomModules: [WorkspaceModule] { browser.visibleWorkspaceModules(in: .bottom) }
 
     private var contentMinimumWidth: CGFloat {
-        let fileArea = browser.tab.split ? 363.0 : 225.0
+        let left = PaneContainer.minimumWidth(for: browser.tab.left)
+        let right = browser.tab.split ? browser.tab.right.map { PaneContainer.minimumWidth(for: $0) + 3 } : nil
+        let fileArea = left + (right ?? 0)
         let side = sideModules.isEmpty ? 0.0 : 227.0
         let bottom = Double(bottomModules.count) * 180 + 4
         return max(455, fileArea + side, bottom)
@@ -152,7 +154,7 @@ struct Workspace: View {
                 }
             }
             Button("新建标签", systemImage: "plus") { browser.newTab() }
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless)
                 .help("新建标签 \(browser.settings.shortcut(for: "newTab").label)")
         }
         .padding(.trailing, 10).frame(height: 32)
@@ -179,14 +181,15 @@ struct Workspace: View {
     }
 
     private struct TabCloseStyle: ButtonStyle {
+        @Environment(\.appTheme) private var theme
         @State private var hovering = false
 
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(hovering ? .primary : .secondary)
+                .foregroundStyle(theme.palette == nil && !hovering ? .secondary : theme.buttonColor)
                 .frame(width: 24, height: 24)
-                .background(.primary.opacity(configuration.isPressed ? 0.15 : hovering ? 0.08 : 0),
+                .background(theme.buttonColor.opacity(configuration.isPressed ? 0.15 : hovering ? 0.08 : 0),
                             in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }
@@ -197,8 +200,8 @@ struct Workspace: View {
     private var fileArea: some View {
         if browser.tab.split, let right = browser.tab.right {
             HSplitView {
-                PaneContainer(browser: browser, pane: browser.tab.left, position: "左窗格").frame(minWidth: 180)
-                PaneContainer(browser: browser, pane: right, position: "右窗格").frame(minWidth: 180)
+                PaneContainer(browser: browser, pane: browser.tab.left, position: "左窗格")
+                PaneContainer(browser: browser, pane: right, position: "右窗格")
             }
         } else {
             PaneContainer(browser: browser, pane: browser.tab.left, position: "文件")
@@ -244,7 +247,7 @@ struct Workspace: View {
                 .help(["剪贴板历史", browser.settings.shortcut(for: ClipboardHotKey.action).label]
                     .filter { !$0.isEmpty }.joined(separator: "  "))
         }
-        .font(.caption).buttonStyle(.borderless).padding(.horizontal, 9).frame(height: 30)
+        .font(.caption).buttonStyle(AppButtonStyle.borderless).padding(.horizontal, 9).frame(height: 30)
         .background(theme.chromeBackground)
     }
 }
@@ -325,6 +328,10 @@ private struct PaneContainer: View {
     let position: String
     @Environment(\.appTheme) private var theme
 
+    static func minimumWidth(for pane: Pane) -> CGFloat {
+        pane.showsDualBrowse ? DualBrowseView<EmptyView>.minimumWidth : 180
+    }
+
     private var active: Bool { browser.pane.id == pane.id }
     var body: some View {
         VStack(spacing: 0) {
@@ -343,13 +350,15 @@ private struct PaneContainer: View {
                 .accessibilityLabel("\(position)，\(active ? "活动" : "非活动")，\(pane.location?.name ?? "主页")")
                 Divider()
             }
-            if let remote = pane.remoteLocation { RemoteDirectoryView(browser: browser, pane: pane, location: remote) }
-            else if pane.isHome { HomePanel(browser: browser, pane: pane) }
-            else if pane.viewMode == .columns, pane.directory != nil, !pane.showsSource {
-                ColumnBrowser(browser: browser, pane: pane) { listing }
-            } else { listing }
+            if let remote = pane.remoteLocation {
+                RemoteDirectoryView(browser: browser, pane: pane, location: remote)
+            } else if pane.viewMode == .dualBrowse, let root = pane.dualBrowseRoot {
+                DualBrowseView(browser: browser, pane: pane, root: root) { localContent }
+            } else {
+                localContent
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: Self.minimumWidth(for: pane), maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.surfaceColor)
         .overlay {
             if active && browser.tab.split {
@@ -359,6 +368,17 @@ private struct PaneContainer: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(position + (active ? "，活动窗格" : ""))
         .onChange(of: browser.settings.cachesFolderSizes) { _, _ in pane.folderSizeDidChange() }
+    }
+
+    @ViewBuilder
+    private var localContent: some View {
+        if pane.isHome {
+            HomePanel(browser: browser, pane: pane)
+        } else if pane.viewMode == .columns, pane.directory != nil, !pane.showsSource {
+            ColumnBrowser(browser: browser, pane: pane) { listing }
+        } else {
+            listing
+        }
     }
 
     private var listing: some View {
@@ -380,14 +400,14 @@ private struct PaneContainer: View {
                             Text(root.path).lineLimit(1).truncationMode(.middle)
                                 .foregroundStyle(.secondary).help(AdvancedSearch.scopeDescription)
                         }
-                        Button("条件…") { browser.editAdvancedSearch(in: pane) }.buttonStyle(.link)
+                        Button("条件…") { browser.editAdvancedSearch(in: pane) }.buttonStyle(AppButtonStyle.link)
                     } else {
                         Text(pane.isSearch ? "递归搜索 · \(pane.rows.count) 项" : "筛选本层 · \(pane.rows.count) 项")
                     }
                     if pane.skipped > 0 { Text("跳过 \(pane.skipped) 个无法读取的位置").foregroundStyle(.secondary) }
                     Spacer(minLength: 2)
-                    if pane.searching { Button("取消") { pane.stopSearch() }.buttonStyle(.link) }
-                    Button("退出") { pane.applySearch(""); browser.focus(.files) }.buttonStyle(.link)
+                    if pane.searching { Button("取消") { pane.stopSearch() }.buttonStyle(AppButtonStyle.link) }
+                    Button("退出") { pane.applySearch(""); browser.focus(.files) }.buttonStyle(AppButtonStyle.link)
                 }.font(.caption).padding(.horizontal, 9).frame(height: 26)
                 Divider()
             }
@@ -398,7 +418,7 @@ private struct PaneContainer: View {
                     Button(count == 0 ? "☐ 选择可见项目" : count == all.count ? "☑ 取消全选" : "⊟ 选择全部可见项目") {
                         if count != 0 && count == all.count { pane.selection.subtract(all) }
                         else { pane.selection.formUnion(all) }
-                    }.buttonStyle(.borderless).disabled(all.isEmpty).accessibilityLabel("已选 \(count) 个可见项目")
+                    }.buttonStyle(AppButtonStyle.borderless).disabled(all.isEmpty).accessibilityLabel("已选 \(count) 个可见项目")
                     Spacer()
                 }.font(.caption).padding(.horizontal, 9)
             }
@@ -406,14 +426,16 @@ private struct PaneContainer: View {
                 FileSurface(browser: browser, pane: pane, entries: pane.rows, selection: pane.selection,
                             extensions: browser.settings.extensions, checkboxes: browser.settings.checkboxes,
                             search: pane.showsSource, sort: pane.sort, ascending: pane.ascending, visibleColumns: pane.visibleColumns,
+                            sortColumn: pane.sortColumn,
                             sortsByRecentAccess: pane.sortsByRecentAccess,
                             columnWidths: pane.columnWidths,
-                            grouping: pane.grouping,
+                            grouping: pane.presentation.treeRows == nil ? pane.grouping : .none,
                             renameRequest: pane.renameRequest, focusRequest: pane.focusRequest,
                             revealSelection: pane.revealSelection, scrollRequest: pane.scrollRequest,
                             marked: FileClipboard.shared.cutPaths,
                             folderSizesEnabled: browser.settings.cachesFolderSizes == true, listingRevision: pane.listingRevision,
                             rowsRevision: pane.rowsRevision, rowIndexes: pane.presentation.indexes,
+                            treeRows: pane.presentation.treeRows,
                             fileIconTheme: browser.selectedFileIconTheme,
                             fileIconThemeRevision: FileIconThemeStore.shared.revision)
                     .id(SurfaceIdentifier(pane: pane.id, mode: pane.viewMode))
@@ -500,7 +522,7 @@ private struct HomePanel: View {
             HStack {
                 Label(title, systemImage: icon).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
-                if let clear, !rows.isEmpty { Button("清空", action: clear).buttonStyle(.link).font(.caption) }
+                if let clear, !rows.isEmpty { Button("清空", action: clear).buttonStyle(AppButtonStyle.link).font(.caption) }
             }
             if rows.isEmpty { Text("暂无项目").foregroundStyle(.secondary).font(.callout) }
             ForEach(rows) { row in
@@ -515,7 +537,7 @@ private struct HomePanel: View {
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).focusable().help(row.url.path)
+                .buttonStyle(AppButtonStyle.plain).focusable().help(row.url.path)
                 .contextMenu {
                     if offline { Button("检查连接") { browser.openLocation(row) } }
                     else {

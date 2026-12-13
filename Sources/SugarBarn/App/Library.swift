@@ -111,7 +111,7 @@ struct Preferences: Codable {
             .filter { $0 != .home && seen.insert($0).inserted }
     }
 
-    var selectedAppIcon: AppIcon { appIcon ?? .dropStack }
+    var selectedAppIcon: AppIcon { appIcon ?? .sugarBarn }
     var selectedTheme: AppTheme { theme ?? .standard }
     var selectedFileIconTheme: FileIconTheme { fileIconTheme ?? .vscodeIcons }
     var searchFieldCollapses: Bool { collapsesSearchField ?? true }
@@ -144,6 +144,8 @@ struct TabSnapshot: Codable {
     var rightRemote: RemoteLocation? = nil
     var leftRecentFiles: Bool? = nil
     var rightRecentFiles: Bool? = nil
+    var leftBrowseRoot: LocationReference? = nil
+    var rightBrowseRoot: LocationReference? = nil
 }
 
 struct PaneViewSnapshot: Codable {
@@ -155,6 +157,7 @@ struct PaneViewSnapshot: Codable {
     var widths: [DetailColumn: CGFloat]
     var usesDefaultColumns: Bool? = nil
     var sortsByRecentAccess: Bool? = nil
+    var sortColumn: DetailColumn? = nil
 }
 
 struct NamedWorkspace: Identifiable, Codable {

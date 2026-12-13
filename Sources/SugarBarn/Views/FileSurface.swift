@@ -86,6 +86,11 @@ final class FileTableRow: NSTableRowView {
     }
 }
 
+private final class FileNameCell: NSTableCellView {
+    let disclosure = NSButton()
+    var indentation: NSLayoutConstraint?
+}
+
 final class FileGrid: NSCollectionView, FileInputSurface {
     weak var actions: FileSurface.Coordinator?
     override func becomeFirstResponder() -> Bool {
@@ -238,6 +243,7 @@ struct FileSurface: NSViewRepresentable {
     let sort: DirectorySort
     let ascending: Bool
     let visibleColumns: Set<DetailColumn>
+    var sortColumn: DetailColumn?
     var sortsByRecentAccess = false
     let columnWidths: [DetailColumn: CGFloat]
     let grouping: FileGrouping
@@ -250,6 +256,7 @@ struct FileSurface: NSViewRepresentable {
     var listingRevision = 0
     var rowsRevision = 0
     var rowIndexes: [String: Int] = [:]
+    var treeRows: [String: Pane.TreeRow]?
     var fileIconTheme = FileIconTheme.system
     var fileIconThemeRevision = 0
 
@@ -354,9 +361,7 @@ struct FileSurface: NSViewRepresentable {
                 column.isHidden = detail == .check ? !source.checkboxes
                     : detail != .name && !source.visibleColumns.contains(detail)
                 column.resizingMask = detail == .name ? [.autoresizingMask, .userResizingMask] : .userResizingMask
-                if let sort = DirectorySort(rawValue: detail.title) {
-                    column.sortDescriptorPrototype = NSSortDescriptor(key: sort.rawValue, ascending: true)
-                }
+                if detail != .check { column.sortDescriptorPrototype = NSSortDescriptor(key: detail.rawValue, ascending: true) }
                 if detail == .check {
                     column.maxWidth = detail.width
                     column.resizingMask = []
@@ -367,7 +372,7 @@ struct FileSurface: NSViewRepresentable {
             view.registerForDraggedTypes([.fileURL, RemoteDrag.pasteboardType])
             view.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
             view.setDraggingSourceOperationMask(.copy, forLocal: false)
-            view.setAccessibilityLabel("文件详情列表")
+            view.setAccessibilityLabel(source.pane.showsFileTree ? "文件目录树" : "文件详情列表")
             scroll.hasHorizontalScroller = true
             scroll.documentView = view
             table = view
@@ -423,6 +428,7 @@ struct FileSurface: NSViewRepresentable {
             let dataChanged = initial || source.rowsRevision != next.rowsRevision
             let groupsChanged = dataChanged || source.grouping != next.grouping
             let changed = groupsChanged || source.extensions != next.extensions || source.search != next.search
+                || source.theme != next.theme
                 || source.checkboxes != next.checkboxes || source.marked != next.marked
             let refreshSizes = source.folderSizesEnabled != next.folderSizesEnabled
                 || (next.folderSizesEnabled && source.listingRevision != next.listingRevision)
@@ -490,10 +496,12 @@ struct FileSurface: NSViewRepresentable {
             table?.tableColumn(withIdentifier: .init("check"))?.title = visibleCount == 0 ? "☐" : visibleCount == rows.count ? "☑" : "⊟"
             table?.tableColumn(withIdentifier: .init("check"))?.headerToolTip = "选择可见项目 · \(visibleCount)/\(rows.count)"
             if selectionChanged { checkedHeader?.needsDisplay = true }
-            if old.sort != next.sort || old.ascending != next.ascending ||
+            if old.sort != next.sort || old.sortColumn != next.sortColumn || old.ascending != next.ascending ||
                 old.sortsByRecentAccess != next.sortsByRecentAccess || initial {
-                table?.sortDescriptors = next.sortsByRecentAccess ? []
-                    : [NSSortDescriptor(key: next.sort.rawValue, ascending: next.ascending)]
+                let column = next.sortColumn ?? DetailColumn.allCases.first { $0.directorySort == next.sort }
+                table?.sortDescriptors = next.sortsByRecentAccess ? [] : column.map {
+                    [NSSortDescriptor(key: $0.rawValue, ascending: next.ascending)]
+                } ?? []
             }
             if initial {
                 requestedRename = next.renameRequest
@@ -738,6 +746,22 @@ struct FileSurface: NSViewRepresentable {
                 showKeyboardMenu()
                 return true
             }
+            if let treeRows = source.treeRows, let entry = source.pane.selected.first,
+               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+                if event.keyCode == 124, entry.browsable, treeRows[entry.id]?.expanded == false {
+                    source.pane.setTreeExpanded(entry, expanded: true)
+                    return true
+                }
+                if event.keyCode == 123 {
+                    if treeRows[entry.id]?.expanded == true {
+                        source.pane.setTreeExpanded(entry, expanded: false)
+                    } else if let parentRow = rowByID[entry.url.deletingLastPathComponent().path] {
+                        table?.selectRowIndexes(IndexSet(integer: parentRow), byExtendingSelection: false)
+                        scrollTo(parentRow)
+                    }
+                    return true
+                }
+            }
             if source.pane.viewMode == .columns, !source.pane.showsSource,
                event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 if event.keyCode == 123, let directory = source.pane.directory, let parent = source.pane.columnAncestors.last {
@@ -894,6 +918,13 @@ struct FileSurface: NSViewRepresentable {
             activate()
         }
 
+        @objc private func toggleTreeRow(_ sender: NSButton) {
+            let row = sender.tag
+            guard rows.indices.contains(row), let state = source.treeRows?[rows[row].id] else { return }
+            activate()
+            source.pane.setTreeExpanded(rows[row], expanded: !state.expanded)
+        }
+
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -917,8 +948,8 @@ struct FileSurface: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
             guard !syncing, let descriptor = tableView.sortDescriptors.first, let key = descriptor.key,
-                  let sort = DirectorySort(rawValue: key) else { return }
-            source.pane.setSort(sort, ascending: descriptor.ascending)
+                  let column = DetailColumn(rawValue: key) else { return }
+            source.pane.setSort(column: column, ascending: descriptor.ascending)
         }
 
         func tableViewColumnDidResize(_ notification: Notification) {
@@ -941,13 +972,14 @@ struct FileSurface: NSViewRepresentable {
                 button.identifier = id
                 button.tag = row
                 button.state = source.selection.contains(entry.id) ? .on : .off
+                button.contentTintColor = source.theme.palette?.buttonText
                 button.setAccessibilityLabel("选择 \(entry.name)")
                 return button
             }
             let cell: NSTableCellView
             if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView { cell = reused }
             else {
-                cell = NSTableCellView()
+                cell = column == .name ? FileNameCell() : NSTableCellView()
                 cell.identifier = id
                 let label = column == .name ? EntryNameField(labelWithString: "") : NSTextField(labelWithString: "")
                 label.font = .systemFont(ofSize: 12)
@@ -963,8 +995,25 @@ struct FileSurface: NSViewRepresentable {
                     icon.imageScaling = .scaleProportionallyUpOrDown
                     cell.addSubview(icon)
                     cell.imageView = icon
+                    if let nameCell = cell as? FileNameCell {
+                        let disclosure = nameCell.disclosure
+                        disclosure.translatesAutoresizingMaskIntoConstraints = false
+                        disclosure.isBordered = false
+                        disclosure.bezelStyle = .disclosure
+                        disclosure.target = self
+                        disclosure.action = #selector(toggleTreeRow(_:))
+                        cell.addSubview(disclosure)
+                        let indent = icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5)
+                        nameCell.indentation = indent
+                        NSLayoutConstraint.activate([
+                            indent,
+                            disclosure.trailingAnchor.constraint(equalTo: icon.leadingAnchor, constant: -2),
+                            disclosure.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+                            disclosure.widthAnchor.constraint(equalToConstant: 14),
+                            disclosure.heightAnchor.constraint(equalToConstant: 18)
+                        ])
+                    }
                     NSLayoutConstraint.activate([
-                        icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5),
                         icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                         icon.widthAnchor.constraint(equalToConstant: 17),
                         icon.heightAnchor.constraint(equalToConstant: 17)
@@ -990,6 +1039,18 @@ struct FileSurface: NSViewRepresentable {
             }
             switch column {
             case .name:
+                if let nameCell = cell as? FileNameCell {
+                    let state = source.treeRows?[entry.id]
+                    nameCell.indentation?.constant = state.map { 21 + 16 * CGFloat(min($0.depth, 24)) } ?? 5
+                    let disclosure = nameCell.disclosure
+                    disclosure.isHidden = state == nil || !entry.browsable
+                    disclosure.tag = row
+                    let expanded = state?.expanded == true
+                    disclosure.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right",
+                                               accessibilityDescription: nil)
+                    disclosure.contentTintColor = source.theme.palette?.buttonText
+                    disclosure.setAccessibilityLabel("\(expanded ? "折叠" : "展开") \(entry.name)")
+                }
                 let group = cell.subviews.first { $0.identifier?.rawValue == "file-group" } as? NSTextField
                 group?.stringValue = groupHeaders[row] ?? ""
                 group?.isHidden = groupHeaders[row] == nil

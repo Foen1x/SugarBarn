@@ -54,6 +54,13 @@ struct FileIconAssociations: Decodable {
         return file
     }
 
+    func namedFolderAsset(path: String, aliases: [String]) -> String? {
+        let components = path.lowercased().split(separator: "/")
+        return aliases.lazy.compactMap { folderNames[$0] }.first
+            ?? qualifiedAsset(components, in: folderNames)
+            ?? components.last.flatMap { folderNames[String($0)] }
+    }
+
     private func qualifiedAsset(_ components: [Substring], in names: [String: String]) -> String? {
         guard components.count > 1 else { return nil }
         for offset in components.indices.dropLast() {
@@ -100,6 +107,20 @@ enum IconCache {
         }
         let systemType = directory ? UTType.folder : type ?? .data
         return cached("type:" + systemType.identifier) { NSWorkspace.shared.icon(for: systemType) }
+    }
+
+    static func navigationFolder(path: String, aliases: [String], theme: FileIconTheme, light: Bool) -> NSImage? {
+        if theme == .system {
+            return cached("path:" + path) { NSWorkspace.shared.icon(forFile: path) }
+        }
+        guard let asset = associations(for: theme, light: light)?.namedFolderAsset(path: path, aliases: aliases) else { return nil }
+        return themeImage(asset, theme: theme)
+    }
+
+    static func genericFolder(theme: FileIconTheme, light: Bool) -> NSImage {
+        if let asset = associations(for: theme, light: light)?.folder,
+           let image = themeImage(asset, theme: theme) { return image }
+        return cached("type:" + UTType.folder.identifier) { NSWorkspace.shared.icon(for: .folder) }
     }
 
     static func associations(for theme: FileIconTheme, light: Bool) -> FileIconAssociations? {

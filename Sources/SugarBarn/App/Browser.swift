@@ -247,16 +247,17 @@ final class Browser {
         }
     }
 
-    func navigate(_ location: LocationReference?, in pane: Pane? = nil, selecting: Set<String> = [], focusFiles: Bool = true) {
+    func navigate(_ location: LocationReference?, in pane: Pane? = nil, selecting: Set<String> = [],
+                  focusFiles: Bool = true, startsBrowseRoot: Bool = false) {
         let target = pane ?? self.pane
-        target.navigate(location, selecting: selecting)
+        target.navigate(location, selecting: selecting, startsBrowseRoot: startsBrowseRoot)
         recordViewedFolder(target)
         if focusFiles { focus(.files) }
         saveWorkspace()
     }
 
-    func go(_ url: URL, focusFiles: Bool = true) {
-        navigate(LocationReference(url), focusFiles: focusFiles)
+    func go(_ url: URL, focusFiles: Bool = true, startsBrowseRoot: Bool = false) {
+        navigate(LocationReference(url), focusFiles: focusFiles, startsBrowseRoot: startsBrowseRoot)
     }
 
     func showRecentFiles() {
@@ -398,10 +399,10 @@ final class Browser {
         }
     }
 
-    func openLocation(_ reference: LocationReference) {
+    func openLocation(_ reference: LocationReference, startsBrowseRoot: Bool = false) {
         if reference.volume?.smbURL != nil {
             // The directory listing checks connectivity off the main thread.
-            navigate(reference)
+            navigate(reference, startsBrowseRoot: startsBrowseRoot)
             return
         }
         guard let url = reference.availableURL else {
@@ -409,8 +410,10 @@ final class Browser {
             showError("位置离线", "请重新连接「\(reference.volume?.name ?? reference.name)」。\n\(reference.url.path)")
             return
         }
-        if let entry = try? FileEntry(url), (try? FileIdentity(url)) != nil { open([entry]) }
-        else { showError("无法打开位置", url.path) }
+        if let entry = try? FileEntry(url), (try? FileIdentity(url)) != nil {
+            if startsBrowseRoot && entry.browsable { navigate(reference, startsBrowseRoot: true) }
+            else { open([entry]) }
+        } else { showError("无法打开位置", url.path) }
     }
 
     func openWith(_ entry: FileEntry, application: URL? = nil) {

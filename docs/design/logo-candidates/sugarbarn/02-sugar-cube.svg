@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="02 方糖文件">
+  <defs>
+    <linearGradient id="tile" x1=".1" y1="0" x2=".85" y2="1">
+      <stop stop-color="#717af3"/>
+      <stop offset=".53" stop-color="#4c4bc8"/>
+      <stop offset="1" stop-color="#322c8d"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".24" cy=".14" r=".76">
+      <stop stop-color="#a1bbff" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#a1bbff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2=".72">
+      <stop stop-color="#fffaf4"/>
+      <stop offset="1" stop-color="#dce1ff"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2=".9" y2="1">
+      <stop stop-color="#dce8ff"/>
+      <stop offset="1" stop-color="#a2aff8"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2=".66" y2="1">
+      <stop stop-color="#c4c7ff"/>
+      <stop offset="1" stop-color="#8f8eea"/>
+    </linearGradient>
+    <filter id="shadow" x="-.2" y="-.3" width="1.4" height="1.6">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+  </defs>
+  <rect x="19" y="22" width="218" height="218" rx="54" fill="#171735" opacity=".29" filter="url(#shadow)"/>
+  <rect x="18" y="17" width="220" height="220" rx="53" fill="url(#tile)"/>
+  <rect x="18" y="17" width="220" height="220" rx="53" fill="url(#light)"/>
+  <rect x="19" y="18" width="218" height="218" rx="52" fill="none" stroke="#ecedff" stroke-opacity=".36" stroke-width="1.5"/>
+  <ellipse cx="128" cy="192" rx="68" ry="15" fill="#211a6d" opacity=".6" filter="url(#shadow)"/>
+  <path d="M69 90 121 60q7-4 14 0l52 30q7 4 7 12v58q0 8-7 12l-52 30q-7 4-14 0l-52-30q-7-4-7-12v-58q0-8 7-12z"
+        fill="url(#left)"/>
+  <path d="M128 129 193 93q1 4 1 9v58q0 8-7 12l-52 30q-4 2-7 2z" fill="url(#right)"/>
+  <path d="M69 90 121 60q7-4 14 0l52 30q3 2 5 5l-64 37-64-37q2-3 5-5z" fill="url(#top)"/>
+  <path d="m65 96 63 36 64-37m-64 37v71" fill="none" stroke="#f5f6ff" stroke-opacity=".65" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="m105 88 31-18m-18 26 31-18m-18 26 31-18" fill="none" stroke="#878cde" stroke-width="2.3" stroke-linecap="round" opacity=".48"/>
+  <g transform="matrix(1 .58 0 1 77 115)">
+    <path d="M3 0h18l13 13v30a4 4 0 0 1-4 4H3a4 4 0 0 1-4-4V4a4 4 0 0 1 4-4z" fill="#414497"/>
+    <path d="M21 0v10a3 3 0 0 0 3 3h10z" fill="#b5c8ff"/>
+    <path d="M7 24h18M7 33h13" fill="none" stroke="#e9f0ff" stroke-width="2.7" stroke-linecap="round"/>
+  </g>
+  <path d="m147 149 28-16m-28 26 21-12" fill="none" stroke="#605fb5" stroke-width="2.2" stroke-linecap="round" opacity=".55"/>
+</svg>

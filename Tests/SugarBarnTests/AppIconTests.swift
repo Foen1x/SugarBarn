@@ -3,7 +3,7 @@ import XCTest
 @testable import SugarBarn
 
 final class AppIconTests: XCTestCase {
-    func testOldPreferencesKeepTheirValuesAndDefaultToDropStack() throws {
+    func testOldPreferencesKeepTheirValuesAndDefaultToSugarBarn() throws {
         let oldSettings = Data("""
         {
             "startup": "上次工作区",
@@ -16,7 +16,7 @@ final class AppIconTests: XCTestCase {
         """.utf8)
         let settings = try JSONDecoder().decode(Preferences.self, from: oldSettings)
 
-        XCTAssertEqual(settings.selectedAppIcon, .dropStack)
+        XCTAssertEqual(settings.selectedAppIcon, .sugarBarn)
         XCTAssertEqual(settings.selectedTheme, .standard)
         XCTAssertEqual(settings.startup, .workspace)
         XCTAssertEqual(settings.keys, .windows)
@@ -27,7 +27,10 @@ final class AppIconTests: XCTestCase {
     }
 
     func testEverySelectableIconRoundTripsAndHasArtwork() throws {
-        XCTAssertEqual(AppIcon.allCases.count, 5)
+        XCTAssertEqual(AppIcon.allCases, [
+            .sugarBarn, .sugarCube, .fileTrays, .doubleDoors, .directoryTree,
+            .dualPane, .directory, .dropStack, .terminal, .remoteTransfer
+        ])
         for icon in AppIcon.allCases {
             let settings = Preferences(appIcon: icon)
             let encoded = try JSONEncoder().encode(settings)

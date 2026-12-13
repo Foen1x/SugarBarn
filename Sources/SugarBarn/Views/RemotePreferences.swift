@@ -39,7 +39,7 @@ struct RemotePreferences: View {
                 .background(selected ? theme.selectionColor() : .clear, in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppButtonStyle.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -74,7 +74,7 @@ struct RemotePreferences: View {
                 } description: {
                     Text("选择已有的连接，或新建连接供远程映射使用。")
                 } actions: {
-                    Button("新建连接", systemImage: "plus", action: beginNew).buttonStyle(.borderedProminent)
+                    Button("新建连接", systemImage: "plus", action: beginNew).buttonStyle(AppButtonStyle.prominent)
                 }
                 .frame(minWidth: 430, maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -183,7 +183,7 @@ struct RemoteSettingsList<Content: View>: View {
                 Button(removeLabel, systemImage: "trash", action: remove)
                     .settingsShortcut(shortcuts.remove).disabled(!canRemove).help(removeLabel)
             }
-            .labelStyle(.iconOnly).buttonStyle(.borderless)
+            .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless)
             .padding(.horizontal, 14).frame(height: 44)
             PreferencesSeparator()
             content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -304,7 +304,7 @@ struct SSHConnectionEditor: View {
                 Button("测试连接") { startTest() }.settingsShortcut(.testSSHConnection).disabled(testing)
                 if onSave != nil {
                     Button("保存连接", action: save).settingsShortcut(.saveSSHConnection).disabled(testing || resolvedInput != endpointInputID)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(AppButtonStyle.prominent)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 10)

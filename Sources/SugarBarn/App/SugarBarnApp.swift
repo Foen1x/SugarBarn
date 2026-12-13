@@ -90,26 +90,29 @@ extension Browser {
                     leftLibrary: tab.left.resourceLibraryID, rightLibrary: tab.right?.resourceLibraryID,
                     leftRemote: tab.left.remoteLocation, rightRemote: tab.right?.remoteLocation,
                     leftRecentFiles: tab.left.isRecentFiles ? true : nil,
-                    rightRecentFiles: tab.right?.isRecentFiles == true ? true : nil)
+                    rightRecentFiles: tab.right?.isRecentFiles == true ? true : nil,
+                    leftBrowseRoot: tab.left.currentHistoryLocation.browseRoot,
+                    rightBrowseRoot: tab.right?.currentHistoryLocation.browseRoot)
     }
 
     func restoredTab(_ snapshot: TabSnapshot) -> BrowserTab {
-        func initialLocation(_ local: LocationReference?, library: UUID?, remote: RemoteLocation?, recent: Bool?) -> Pane.HistoryLocation {
+        func initialLocation(_ local: LocationReference?, library: UUID?, remote: RemoteLocation?, recent: Bool?,
+                             browseRoot: LocationReference?) -> Pane.HistoryLocation {
             if let remote { return Pane.HistoryLocation(remote: remote) }
             if let library { return Pane.HistoryLocation(resourceLibraryID: library) }
             if recent == true { return Pane.HistoryLocation(recentFiles: true) }
-            return Pane.HistoryLocation(location: local ?? defaultLocation)
+            return Pane.HistoryLocation(location: local ?? defaultLocation, browseRoot: browseRoot)
         }
 
         let left = initialLocation(snapshot.left, library: snapshot.leftLibrary,
-                                   remote: snapshot.leftRemote, recent: snapshot.leftRecentFiles)
+                                   remote: snapshot.leftRemote, recent: snapshot.leftRecentFiles, browseRoot: snapshot.leftBrowseRoot)
         let tab = BrowserTab(initial: left, hidden: settings.hidden, observing: false)
         if let view = snapshot.leftView { tab.left.restoreView(view) }
         if snapshot.split {
             tab.split = true
             tab.onRight = snapshot.onRight
             let initial = initialLocation(snapshot.right, library: snapshot.rightLibrary,
-                                          remote: snapshot.rightRemote, recent: snapshot.rightRecentFiles)
+                                          remote: snapshot.rightRemote, recent: snapshot.rightRecentFiles, browseRoot: snapshot.rightBrowseRoot)
             let right = Pane(initial: initial, showHidden: settings.hidden, observing: false)
             if let view = snapshot.rightView { right.restoreView(view) }
             tab.right = right
@@ -199,6 +202,8 @@ struct BrowserMenus: Commands {
         CommandMenu("视图") {
             if let browser {
                 let pane = browser.pane
+                button(browser.browseModeCommand(.dualBrowse, key: "dualBrowse"))
+                button(browser.browseModeCommand(.directoryTree, key: "directoryTree"))
                 Button(menuTitle("详情列表", shortcut: "list")) { pane.viewMode = .details; browser.focusOrReport(.files) }
                 Button(menuTitle("图标视图", shortcut: "icons")) { pane.viewMode = .icons; browser.focusOrReport(.files) }
                 Button(menuTitle("分栏视图", shortcut: "columns")) { pane.viewMode = .columns; browser.focusOrReport(.files) }
@@ -274,7 +279,7 @@ struct PreferencesView: View {
     var body: some View {
         TabView(selection: $library.preferencesSection) {
             general.tabItem { Label("通用", systemImage: "gearshape") }.tag(PreferencesSection.general)
-            DisplayPreferences().tabItem { Label("显示", systemImage: "display") }.tag(PreferencesSection.display)
+            DisplayPreferences().tabItem { Label("外观", systemImage: "display") }.tag(PreferencesSection.display)
             ShortcutPreferences().tabItem { Label("快捷键", systemImage: "keyboard") }.tag(PreferencesSection.shortcuts)
             RemotePreferences().tabItem { Label("远程位置", systemImage: "network") }.tag(PreferencesSection.remote)
             NetworkProxyPreferences().tabItem { Label("代理", systemImage: "globe") }.tag(PreferencesSection.proxy)
@@ -381,7 +386,7 @@ struct PreferencesView: View {
                             sidebarOrderButton(section, offset: -1, disabled: index == 0)
                             sidebarOrderButton(section, offset: 1, disabled: index == order.count - 1)
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(AppButtonStyle.borderless)
                     }
                 }
             }

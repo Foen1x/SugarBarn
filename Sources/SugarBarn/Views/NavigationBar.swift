@@ -49,7 +49,7 @@ struct NavigationBar: View {
             .overlay { AddressHoverRegion { hoveringAddress = $0 } }
             searchBox
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(AppButtonStyle.borderless)
         .padding(.horizontal, 11).padding(.vertical, 7)
         .onChange(of: browser.focusRevision) { _, _ in
             switch browser.focusTarget {
@@ -119,11 +119,11 @@ struct NavigationBar: View {
                     .accessibilityLabel(pane.scope.rawValue)
                 if pane.searching {
                     Button("取消搜索", systemImage: "stop.circle") { pane.stopSearch() }
-                        .labelStyle(.iconOnly).buttonStyle(.plain).help("取消搜索")
+                        .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.plain).help("取消搜索")
                 }
                 if pane.hasSearch {
                     Button("清除搜索", systemImage: "xmark.circle.fill") { pane.applySearch(""); browser.focusOrReport(.files) }
-                        .labelStyle(.iconOnly).buttonStyle(.plain).help("清除搜索")
+                        .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.plain).help("清除搜索")
                 }
             }
             .frame(width: searchExpanded ? nil : 0)
@@ -133,11 +133,11 @@ struct NavigationBar: View {
             .accessibilityHidden(!searchExpanded)
             Button(action: focusSearch) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(pane.hasSearch ? theme.accentColor : Color.primary)
+                    .foregroundStyle(pane.hasSearch ? theme.accentColor : theme.buttonColor)
                     .frame(width: 29, height: 29)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AppButtonStyle.plain)
             .accessibilityLabel("搜索")
             .help(["搜索", browser.settings.shortcut(for: "search").label].filter { !$0.isEmpty }.joined(separator: "  "))
         }
@@ -171,7 +171,7 @@ struct NavigationBar: View {
                     ForEach(Array(browser.breadcrumbSegments(path).enumerated()), id: \.offset) { index, url in
                         if index > 0 { Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.secondary) }
                         Button(index == 0 ? "/" : url.lastPathComponent) { browser.go(url) }
-                            .buttonStyle(.plain).help(url.path)
+                            .buttonStyle(AppButtonStyle.plain).help(url.path)
                             .contextMenu { ConfiguredMenuActions(browser: browser, object: .breadcrumb, defaults: browser.breadcrumbMenu(url)) }
                             .modifier(KeyboardContextMenu { browser.configuredMenu(.breadcrumb, defaults: browser.breadcrumbMenu(url)) })
                     }
@@ -253,10 +253,10 @@ private struct AddressActionButtonStyle: ButtonStyle {
         let backgroundOpacity = pressed ? 0.18 : highlighted ? 0.10 : 0
 
         configuration.label
-            .foregroundStyle(.primary)
+            .foregroundStyle(theme.buttonColor)
             .opacity(isEnabled ? 1 : 0.45)
             .frame(width: 24, height: 24)
-            .background(Color.primary.opacity(backgroundOpacity), in: shape)
+            .background(theme.buttonColor.opacity(backgroundOpacity), in: shape)
             .overlay {
                 shape.strokeBorder(theme.borderColor)
                     .opacity(highlighted || pressed ? 1 : 0)
@@ -292,6 +292,7 @@ private struct HistoryButton: NSViewRepresentable {
     let title: String
     let icon: String
     let commands: [FileCommand]
+    @Environment(\.appTheme) private var theme
 
     func makeNSView(context: Context) -> Control {
         let button = Control()
@@ -308,6 +309,7 @@ private struct HistoryButton: NSViewRepresentable {
     func updateNSView(_ button: Control, context: Context) {
         button.commands = commands
         button.isEnabled = !commands.isEmpty
+        button.contentTintColor = theme.palette?.buttonText
     }
 
     final class Control: NSButton {
@@ -463,7 +465,7 @@ struct CommandBar: View {
                     ToolbarButtonLabel(title: "自定", icon: "slider.horizontal.3", width: 44)
                         .modifier(ToolbarHover())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AppButtonStyle.plain)
                 .accessibilityLabel("自定工具栏").help("自定工具栏")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -491,7 +493,7 @@ struct CommandBar: View {
             ToolbarButtonLabel(title: title, icon: icon, width: width)
                 .modifier(ToolbarHover(selected: command.selected))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppButtonStyle.plain)
         .disabled(!command.enabled)
         .opacity(command.enabled ? 1 : 0.52)
         .accessibilityLabel(command.title)
@@ -516,7 +518,7 @@ private struct ToolbarMenuButton: View {
             ToolbarButtonLabel(title: title, icon: icon, width: width)
                 .modifier(ToolbarHover())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppButtonStyle.plain)
         .accessibilityLabel(title)
         .help(help)
         .background(Anchor(view: anchor))
@@ -560,7 +562,7 @@ private struct ToolbarHover: ViewModifier {
         content
             .background {
                 RoundedRectangle(cornerRadius: 6)
-                    .fill(selected ? theme.selectionColor() : hovered ? Color.primary.opacity(0.08) : .clear)
+                    .fill(selected ? theme.selectionColor() : hovered ? theme.buttonColor.opacity(0.08) : .clear)
             }
             .overlay {
                 if hovered {

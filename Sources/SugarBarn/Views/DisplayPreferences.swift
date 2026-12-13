@@ -14,7 +14,7 @@ struct DisplayPreferences: View {
                 }
             }
             Section("应用图标") {
-                HStack(spacing: 10) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 8) {
                     ForEach(AppIcon.allCases) { icon in
                         let selected = library.settings.selectedAppIcon == icon
                         Button {
@@ -30,15 +30,15 @@ struct DisplayPreferences: View {
                                 Text(icon.title).font(.callout)
                                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                     .font(.callout)
-                                    .foregroundStyle(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+                                    .foregroundStyle(selected ? AnyShapeStyle(theme.accentColor) : AnyShapeStyle(.tertiary))
                             }
                             .padding(.vertical, 7)
                             .frame(maxWidth: .infinity)
-                            .background(selected ? Color.accentColor.opacity(0.1) : .clear,
+                            .background(selected ? theme.selectionColor(fallbackOpacity: 0.1) : .clear,
                                         in: RoundedRectangle(cornerRadius: 8))
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AppButtonStyle.plain)
                         .accessibilityLabel(icon.title)
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
@@ -75,7 +75,7 @@ struct DisplayPreferences: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppButtonStyle.plain)
         .accessibilityLabel(option.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

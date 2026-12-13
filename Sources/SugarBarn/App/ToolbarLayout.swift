@@ -28,9 +28,10 @@ struct ToolbarLayout: Codable, Equatable {
 
     var style = Style.icons
     var items: [ToolbarItem]
+    private(set) var version = 2
 
     static let catalog = ["folder", "text", "copy", "cut", "paste", "rename", "preview", "collect", "compress", "extract",
-                          "share", "trash", "undo", "copyAcross", "moveAcross", "compare", "directorySync", "split", "list", "icons", "columns",
+                          "share", "trash", "undo", "copyAcross", "moveAcross", "compare", "directorySync", "split", "dualBrowse", "directoryTree", "list", "icons", "columns",
                           "sort.name", "sort.type", "sort.size", "sort.modified", "sort.location", "hidden", "inspector", "stack", "pairRemote",
                           "terminal", "systemTerminal", "tasks", "refresh", "currentPath", "pin"]
 
@@ -38,7 +39,7 @@ struct ToolbarLayout: Codable, Equatable {
         let groups = [
             ["folder"],
             ["copy", "cut", "paste", "rename", "trash", "undo"],
-            ["list", "icons", "columns", "split", "preview", "inspector", "refresh", "hidden"],
+            ["dualBrowse", "directoryTree", "list", "icons", "columns", "split", "preview", "inspector", "refresh", "hidden"],
             ["copyAcross", "moveAcross", "compare"],
             ["collect", "stack", "tasks", "terminal", "currentPath", "pin"],
             ["compress", "extract", "systemTerminal", "share", "text"],
@@ -96,6 +97,22 @@ struct ToolbarLayout: Codable, Equatable {
     }
 }
 
+extension ToolbarLayout {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        style = try container.decode(Style.self, forKey: .style)
+        items = try container.decode([ToolbarItem].self, forKey: .items)
+        let savedVersion = try container.decodeIfPresent(Int.self, forKey: .version) ?? 0
+        if savedVersion >= 2 {
+            version = savedVersion
+        } else if let old = items.firstIndex(where: { $0.key == "directoryTree" }) {
+            items.insert(ToolbarItem("dualBrowse"), at: old)
+        } else if savedVersion == 0, let details = items.firstIndex(where: { $0.key == "list" }) {
+            items.insert(contentsOf: [ToolbarItem("dualBrowse"), ToolbarItem("directoryTree")], at: details)
+        }
+    }
+}
+
 extension Library {
     func effectiveToolbar(workspaceID: UUID?) -> ToolbarLayout {
         let workspace = namedWorkspaces.first { $0.id == workspaceID }
@@ -113,6 +130,17 @@ extension Library {
 }
 
 extension Browser {
+    func browseModeCommand(_ mode: PaneViewMode, key: String) -> FileCommand {
+        let pane = pane
+        return FileCommand(title: mode.title, icon: toolbarCommandIcon(key),
+                           key: key, reason: pane.remoteLocation == nil ? nil : "远程位置使用远程列表",
+                           selected: pane.remoteLocation == nil && pane.viewMode == mode) {
+            pane.viewMode = mode
+            self.focusOrReport(.files)
+            self.saveWorkspace()
+        }
+    }
+
     func toolbarCommands() -> [String: FileCommand] {
         let pane = pane
         var commands = Dictionary(uniqueKeysWithValues: searchableActions(includeContext: false).map { ($0.id, $0.command) })
@@ -154,6 +182,8 @@ extension Browser {
 func toolbarCommandName(_ key: String?) -> String {
     switch key {
     case "split": "切换双窗格"
+    case "dualBrowse": PaneViewMode.dualBrowse.title
+    case "directoryTree": PaneViewMode.directoryTree.title
     case "list": "详情列表"
     case "icons": "图标视图"
     case "columns": "分栏视图"
@@ -223,6 +253,8 @@ func toolbarCommandIcon(_ key: String?) -> String {
     case "moveAcross": "arrow.right"
     case "compare", "split": "rectangle.split.2x1"
     case "directorySync": "arrow.triangle.2.circlepath"
+    case "dualBrowse": "sidebar.left"
+    case "directoryTree": "list.bullet.indent"
     case "list": "list.bullet"
     case "icons": "square.grid.2x2"
     case "columns": "rectangle.split.3x1"

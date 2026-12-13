@@ -6,6 +6,30 @@ import XCTest
 
 final class WorkspaceSnapshotTests: XCTestCase {
     @MainActor
+    func testDualBrowseIsTheDefaultAndLegacyTreeModeRestoresAsDualBrowse() throws {
+        let browser = Browser()
+        let restored = browser.restoredTab(TabSnapshot(left: nil, right: nil, split: false, onRight: false))
+        XCTAssertEqual(restored.left.viewMode, .dualBrowse)
+        XCTAssertTrue(restored.left.showsDualBrowse)
+        XCTAssertEqual(try JSONDecoder().decode(PaneViewMode.self, from: Data(#""目录树""#.utf8)), .dualBrowse)
+
+        let pane = Pane(location: nil, showHidden: false)
+        pane.viewMode = .directoryTree
+        pane.setSort(column: .created, ascending: false)
+        let savedTree = try JSONEncoder().encode(pane.viewSnapshot)
+        pane.viewMode = .details
+        pane.setSort(.name, ascending: true)
+        let savedDetails = try JSONEncoder().encode(pane.viewSnapshot)
+        pane.restoreView(try JSONDecoder().decode(PaneViewSnapshot.self, from: savedTree))
+        XCTAssertEqual(pane.viewMode, .directoryTree)
+        XCTAssertEqual(pane.sortColumn, .created)
+        XCTAssertFalse(pane.ascending)
+        pane.restoreView(try JSONDecoder().decode(PaneViewSnapshot.self, from: savedDetails))
+        XCTAssertEqual(pane.viewMode, .details)
+        XCTAssertNil(pane.sortColumn)
+    }
+
+    @MainActor
     func testSavedWidthsSurviveNativeTableLayoutAndResize() throws {
         let browser = Browser()
         let pane = browser.pane

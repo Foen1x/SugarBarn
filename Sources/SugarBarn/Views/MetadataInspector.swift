@@ -30,7 +30,7 @@ struct MetadataInspector: View {
                     Text("检查器").font(.headline)
                     Spacer()
                     Button("关闭检查器", systemImage: "xmark") { browser.inspectorCommand().perform() }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                        .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless)
                 }
                 Divider()
                 if entries.isEmpty {
@@ -110,7 +110,7 @@ struct MetadataInspector: View {
                     Label(name, systemImage: "tag").textSelection(.enabled)
                     Spacer()
                     Button("移除标签 \(name)", systemImage: "minus.circle") { edit(name, add: false) }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                        .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless)
                 }
             }
             TextField("输入标签名称", text: $tag)

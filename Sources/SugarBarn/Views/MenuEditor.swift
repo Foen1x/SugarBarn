@@ -103,7 +103,7 @@ struct MenuEditor: View {
             Button("下移 \(label(placement.id))", systemImage: "arrow.down") { move(placement, by: 1) }
                 .labelStyle(.iconOnly).disabled(neighbor(placement, 1) == nil)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(AppButtonStyle.borderless)
     }
 
     private func previewRow(_ placement: MenuPlacement) -> some View {

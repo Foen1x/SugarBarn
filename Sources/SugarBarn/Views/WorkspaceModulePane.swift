@@ -47,7 +47,7 @@ struct WorkspaceModulePane: View {
             Label(module.rawValue, systemImage: module.icon).font(.headline)
             Spacer()
             Button("收起" + module.rawValue, systemImage: "xmark") { browser.hideWorkspaceModule(module) }
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless)
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(theme.chromeBackground)
@@ -179,7 +179,7 @@ struct WorkspaceModuleEditor: View {
                            systemImage: placement == .bottom ? "arrow.right" : "arrow.down") { draft.move(module, by: 1) }
                         .labelStyle(.iconOnly).disabled(!draft.canMove(module, by: 1))
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(AppButtonStyle.borderless)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -41,7 +41,7 @@ icon_work="$(mktemp -d "${TMPDIR:-/tmp}/sugarbarn-icon.XXXXXX")"
 trap 'rm -r "$icon_work"' EXIT
 iconset="$icon_work/AppIcon.iconset"
 mkdir "$iconset"
-default_icon="$build_dir/$resource_bundle/AppIcons/C-drop-stack.png"
+default_icon="$build_dir/$resource_bundle/AppIcons/01-sugar-barn.png"
 for size in 16 32 128 256 512; do
   /usr/bin/sips -z "$size" "$size" "$default_icon" --out "$iconset/icon_${size}x${size}.png" >/dev/null
   doubled=$((size * 2))

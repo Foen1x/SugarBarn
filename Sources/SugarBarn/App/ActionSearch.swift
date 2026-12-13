@@ -110,6 +110,8 @@ extension Browser {
         add("workspaces", "文件", .init(title: "工作区…", icon: "rectangle.on.rectangle") { self.showingWorkspaces = true }, "保存 恢复")
         add("newLibrary", "文件", .init(title: "新建资料库…", icon: "books.vertical") { self.editResourceLibrary() }, "项目资料库")
 
+        add("dualBrowse", "视图", browseModeCommand(.dualBrowse, key: "dualBrowse"), "文件夹 两栏")
+        add("directoryTree", "视图", browseModeCommand(.directoryTree, key: "directoryTree"), "文件夹 层级")
         add("list", "视图", .init(title: "详情列表", icon: "list.bullet", hint: "⌘1", reason: localViewIssue, selected: remoteLocation == nil && pane.viewMode == .details) { pane.viewMode = .details; self.focusOrReport(.files) })
         add("icons", "视图", .init(title: "图标视图", icon: "square.grid.2x2", hint: "⌘2", reason: localViewIssue, selected: remoteLocation == nil && pane.viewMode == .icons) { pane.viewMode = .icons; self.focusOrReport(.files) })
         add("columns", "视图", .init(title: "分栏视图", icon: "rectangle.split.3x1", hint: "⌘3", reason: localViewIssue, selected: remoteLocation == nil && pane.viewMode == .columns) {

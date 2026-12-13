@@ -10,11 +10,14 @@ final class FileIconThemeTests: XCTestCase {
             file: "file.svg", folder: "folder.svg",
             fileNames: ["dockerfile": "docker.svg", ".github/workflows/build.yml": "actions.svg"],
             fileExtensions: ["gz": "gzip.svg", "tar.gz": "tar.svg", "png": "image.svg"],
-            folderNames: ["src": "source.svg"]
+            folderNames: ["src": "source.svg", "home": "home.svg", "downloads": "download.svg"]
         )
         XCTAssertEqual(associations.asset(path: "/repo/Dockerfile", directory: false, contentType: nil), "docker.svg")
         XCTAssertEqual(associations.asset(path: "/repo/.github/workflows/build.yml", directory: false, contentType: nil), "actions.svg")
         XCTAssertEqual(associations.asset(path: "/repo/SRC", directory: true, contentType: nil), "source.svg")
+        XCTAssertEqual(associations.namedFolderAsset(path: "/Users/example", aliases: ["home", "user"]), "home.svg")
+        XCTAssertEqual(associations.namedFolderAsset(path: "/Users/example/Downloads", aliases: []), "download.svg")
+        XCTAssertNil(associations.namedFolderAsset(path: "/Users/example/Custom", aliases: []))
         XCTAssertEqual(associations.asset(path: "/repo/x.tar.GZ", directory: false, contentType: nil), "tar.svg")
         XCTAssertEqual(associations.asset(path: "/repo/photo.heic", directory: false, contentType: .heic), "image.svg")
         XCTAssertEqual(associations.asset(path: "/repo/unknown", directory: false, contentType: .data), "file.svg")

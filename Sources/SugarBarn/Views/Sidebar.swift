@@ -61,7 +61,7 @@ struct Sidebar: View {
                 section(SidebarSection.quickAccess.title)
                 Spacer()
                 Button("增加到快速访问", systemImage: "plus", action: chooseQuickAccessFolder)
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless)
                     .help("增加到快速访问…")
                     .padding(.top, 9)
             }
@@ -107,10 +107,11 @@ struct Sidebar: View {
                 browser.showRecentFiles()
             }.help("从 Spotlight 读取最近使用的文件")
         case .pin(let pin):
-            locationRow(pin, icon: item.icon)
+            locationRow(pin, icon: item.icon, personalized: false)
         case .standardDirectory(let url):
-            row(item.name, icon: item.icon, selected: browser.pane.directory?.path == url.path) {
-                browser.go(url)
+            row(item.name, icon: item.icon, selected: browser.pane.directory?.path == url.path,
+                folderIcon: NavigationFolderIcon(url: url, fileTheme: browser.selectedFileIconTheme, symbol: item.icon)) {
+                browser.go(url, startsBrowseRoot: true)
             }
             .help(url.path)
         }
@@ -175,12 +176,7 @@ struct Sidebar: View {
     @ViewBuilder
     private var directoryTree: some View {
         section(SidebarSection.directoryTree.title)
-        TreeBranch(url: FileManager.default.homeDirectoryForCurrentUser, treeRoot: true, browser: browser)
-        ForEach(browser.library.knownVolumes) { volume in
-            if let root = volume.availableURL {
-                TreeBranch(url: root, title: volume.volume?.name ?? volume.name, browser: browser)
-            }
-        }
+        DirectoryTree(browser: browser)
     }
 
     @ViewBuilder
@@ -199,7 +195,7 @@ struct Sidebar: View {
             section(SidebarSection.remote.title)
             Spacer()
             Button("远程连接设置", systemImage: "plus") { editRemote(nil) }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).padding(.top, 9)
+                .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless).padding(.top, 9)
         }
         ForEach(browser.library.remoteMappings) { mapping in
             let state = RemoteSessions.shared.status[mapping.id] ?? .idle
@@ -311,7 +307,7 @@ struct Sidebar: View {
             .padding(.top, 13).padding(.bottom, 3).padding(.leading, 9)
     }
 
-    private func row(_ title: String, icon: String, selected: Bool, detail: String? = nil,
+    private func row(_ title: String, icon: String, selected: Bool, detail: String? = nil, folderIcon: NavigationFolderIcon? = nil,
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label {
@@ -320,21 +316,24 @@ struct Sidebar: View {
                     if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 }
             } icon: {
-                Image(systemName: icon).foregroundStyle(selected ? theme.accentColor : .secondary)
-                    .frame(width: 16)
+                if let folderIcon { folderIcon }
+                else {
+                    Image(systemName: icon).foregroundStyle(selected ? theme.accentColor : .secondary)
+                        .frame(width: 16)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8).padding(.vertical, 5)
             .contentShape(Rectangle())
             .background(selected ? theme.selectionColor() : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AppButtonStyle.plain)
         .focusable()
         .onKeyPress(.rightArrow) { browser.focus(.files); return .handled }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func locationRow(_ item: LocationReference, title: String? = nil, icon: String) -> some View {
+    private func locationRow(_ item: LocationReference, title: String? = nil, icon: String, personalized: Bool = true) -> some View {
         let url = item.availableURL
         let readOnly = url.map { url in
             if let mount = SMBMount.covering(url) { return mount.readOnly }
@@ -344,8 +343,10 @@ struct Sidebar: View {
             item.volume.map { browser.library.interruptedNetworkMounts.contains($0.root.path) } == true
         let detail = url == nil ? "离线" : [interrupted ? "连接中断" : nil, readOnly ? "只读" : nil].compactMap { $0 }.joined(separator: " · ")
         return row(title ?? item.name, icon: icon, selected: url?.path != nil && browser.pane.directory?.path == url?.path,
-                   detail: detail.isEmpty ? nil : detail) {
-            browser.openLocation(item)
+                   detail: detail.isEmpty ? nil : detail,
+                   folderIcon: NavigationFolderIcon(url: url ?? item.url, fileTheme: browser.selectedFileIconTheme,
+                                                   personalized: personalized, symbol: icon)) {
+            browser.openLocation(item, startsBrowseRoot: true)
         }
         .help(item.url.path)
     }
@@ -453,66 +454,4 @@ struct DirectoryNodeMenu: ViewModifier {
             })
     }
 
-}
-
-private struct TreeBranch: View {
-    let url: URL
-    var treeRoot = false
-    var title: String?
-    let browser: Browser
-    @State private var expanded = false
-    @State private var children: [FileEntry] = []
-    @State private var error: String?
-    @State private var loading = false
-    @State private var revision = 0
-    @State private var watcher: DirectoryEvents?
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            if loading { ProgressView().controlSize(.small).padding(4) }
-            if error != nil {
-                Button("选择位置授权…") { browser.grantLocation() }
-                    .font(.caption).help(error ?? "")
-            }
-            ForEach(children) { item in TreeBranch(url: item.url, browser: browser) }
-        } label: {
-            Button { browser.go(url) } label: {
-                Label(title ?? (treeRoot ? "个人目录" : url.lastPathComponent), systemImage: "folder")
-                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .focusable()
-            .help(url.path)
-            .modifier(DirectoryNodeMenu(browser: browser, url: url))
-        }
-        .padding(.vertical, 3).padding(.leading, 4)
-        .onChange(of: expanded) { _, value in
-            watcher = value ? DirectoryEvents(path: url.path) { revision += 1 } : nil
-        }
-        .task(id: TreeQuery(expanded: expanded, hidden: browser.settings.hidden, revision: revision)) {
-            guard expanded else { return }
-            if children.isEmpty { loading = true }
-            defer { loading = false }
-            let url = url
-            let hidden = browser.settings.hidden
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try DirectoryReader.entries(in: url, showHidden: hidden).filter(\.browsable) }
-            }.value
-            guard !Task.isCancelled else { return }
-            switch result {
-            case .success(let entries):
-                children = DirectorySort.name.order(entries, ascending: true)
-                error = nil
-            case .failure(let problem):
-                children = []
-                error = problem.localizedDescription
-            }
-        }
-    }
-
-    private struct TreeQuery: Equatable {
-        let expanded: Bool
-        let hidden: Bool
-        let revision: Int
-    }
 }

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="01 糖仓">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".82" y2="1">
+      <stop stop-color="#f57c5e"/>
+      <stop offset=".57" stop-color="#d24d3b"/>
+      <stop offset="1" stop-color="#a52d31"/>
+    </linearGradient>
+    <linearGradient id="siding" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffe2a4"/>
+      <stop offset="1" stop-color="#f2a96e"/>
+    </linearGradient>
+    <linearGradient id="door" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#9ce1db"/>
+      <stop offset="1" stop-color="#5dbab7"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff0db" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#fff0db" stop-opacity=".05"/>
+    </linearGradient>
+    <filter id="shadow" x="-.2" y="-.2" width="1.4" height="1.45">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+  </defs>
+  <rect x="19" y="22" width="218" height="218" rx="54" fill="#301219" opacity=".3" filter="url(#shadow)"/>
+  <rect x="18" y="17" width="220" height="220" rx="53" fill="url(#tile)"/>
+  <rect x="19" y="18" width="218" height="218" rx="52" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+  <path d="M59 114 93 72l35-18 35 18 34 42v69a13 13 0 0 1-13 13H72a13 13 0 0 1-13-13z"
+        fill="#661e2b" opacity=".48" transform="translate(0 5)" filter="url(#shadow)"/>
+  <path d="M63 113 96 77l32-16 32 16 33 36v69a8 8 0 0 1-8 8H71a8 8 0 0 1-8-8z" fill="url(#siding)"/>
+  <path d="M54 118 92 73l36-18 36 18 38 45" fill="none" stroke="#fff1d0" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M76 128h14m76 0h14m-104 16h14m76 0h14m-104 16h14m76 0h14m-104 16h14m76 0h14"
+        fill="none" stroke="#b65740" stroke-width="2.5" stroke-linecap="round" opacity=".32"/>
+  <rect x="116" y="86" width="24" height="14" rx="5" fill="#a24236"/>
+  <path d="M95 190v-66a8 8 0 0 1 8-8h50a8 8 0 0 1 8 8v66z" fill="#502b36"/>
+  <path d="M102 190v-42a6 6 0 0 1 6-6h13l7 8h20a6 6 0 0 1 6 6v34z" fill="url(#door)"/>
+  <path d="M103 160h50" stroke="#dcfff1" stroke-opacity=".66" stroke-width="2"/>
+  <path d="M72 190h112" stroke="#fff1d0" stroke-width="5" stroke-linecap="round"/>
+</svg>

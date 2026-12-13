@@ -71,7 +71,7 @@ private struct AncestorColumn: View {
     var body: some View {
         VStack(spacing: 0) {
             Button(directory.lastPathComponent.isEmpty ? "/" : directory.lastPathComponent) { navigate(directory) }
-                .buttonStyle(.plain).font(.caption.weight(.semibold))
+                .buttonStyle(AppButtonStyle.plain).font(.caption.weight(.semibold))
                 .frame(maxWidth: .infinity, alignment: .leading).padding(8).help(directory.path)
                 .focusable()
                 .modifier(DirectoryNodeMenu(browser: browser, url: directory, pane: pane))
@@ -111,7 +111,7 @@ private struct AncestorColumn: View {
                                 .contentShape(Rectangle())
                                 .background(selected ? theme.selectionColor() : .clear, in: RoundedRectangle(cornerRadius: 4))
                             }
-                            .buttonStyle(.plain).help(file.url.path)
+                            .buttonStyle(AppButtonStyle.plain).help(file.url.path)
                             .accessibilityAddTraits(selected ? .isSelected : [])
                             if file.browsable {
                                 button.focusable().modifier(DirectoryNodeMenu(browser: browser, url: file.url, pane: pane))

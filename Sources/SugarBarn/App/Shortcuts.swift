@@ -233,7 +233,7 @@ extension Library {
                     "share", "copyAcross", "moveAcross", "compare", "directorySync", "diskSurvey", "gitStatus", "externalDiff",
                     "checksum", "trash", "path", "info", "conditionalSelect", "undo", "selectAll"]
         let tabs = ["newTab", "closeTab", "duplicateTab", "windowTab", "closeOthers", "previousTab", "nextTab", "newLibrary", "workspaces"]
-        let view = ["list", "icons", "columns", "hidden", "extensions", "checkboxes", "split", "switchPane", "stack", "inspector",
+        let view = ["dualBrowse", "directoryTree", "list", "icons", "columns", "hidden", "extensions", "checkboxes", "split", "switchPane", "stack", "inspector",
                     "workspaceModules", "previewModule", "terminal", "tasks", "clipboardHistory", "editMenus", "editToolbar", "actionSearch", "contextMenu"]
         let navigation = ["recentFiles", "back", "forward", "parent", "address", "currentPath", "addressLeaf", "search", "advancedSearch",
                           "clearSearch", "pairRemote", "systemTerminal", "focusSidebar", "focusFiles", "refresh", "pin", "addQuickAccess"]

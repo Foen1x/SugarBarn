@@ -71,12 +71,16 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
 public enum DirectorySort: String, CaseIterable, Codable, Sendable {
     case name = "名称", type = "类型", size = "大小", modified = "修改时间", location = "所在目录"
 
-    public func order(_ entries: [FileEntry], ascending: Bool, folderSizes: [String: Int64] = [:]) -> [FileEntry] {
+    public func order(_ entries: [FileEntry], ascending: Bool, folderSizes: [String: Int64] = [:],
+                      foldersFirst: Bool = false) -> [FileEntry] {
         guard entries.count > 1 else { return entries }
         let names = entries.map(\.name)
         let sizes = self == .size ? entries.map { (folderSizes.isEmpty ? nil : folderSizes[$0.id]) ?? Int64($0.size) } : []
         let locations = self == .location ? entries.map { $0.url.deletingLastPathComponent().path } : []
         let indexes = entries.indices.sorted { left, right in
+            if foldersFirst, entries[left].browsable != entries[right].browsable {
+                return entries[left].browsable
+            }
             let result: ComparisonResult
             switch self {
             case .name: result = names[left].localizedStandardCompare(names[right])

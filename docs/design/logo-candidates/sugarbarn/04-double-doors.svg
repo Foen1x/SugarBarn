@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="04 双开仓门">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".86" y2="1">
+      <stop stop-color="#f9db90"/>
+      <stop offset=".63" stop-color="#eab757"/>
+      <stop offset="1" stop-color="#c88a39"/>
+    </linearGradient>
+    <linearGradient id="opening" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#3b3337"/>
+      <stop offset="1" stop-color="#57423b"/>
+    </linearGradient>
+    <linearGradient id="doors" x1="0" y1="0" x2=".42" y2="1">
+      <stop stop-color="#fff7d9"/>
+      <stop offset="1" stop-color="#f2bf72"/>
+    </linearGradient>
+    <filter id="shadow" x="-.2" y="-.2" width="1.4" height="1.45">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+  </defs>
+  <rect x="19" y="22" width="218" height="218" rx="54" fill="#352314" opacity=".28" filter="url(#shadow)"/>
+  <rect x="18" y="17" width="220" height="220" rx="53" fill="url(#tile)"/>
+  <rect x="19" y="18" width="218" height="218" rx="52" fill="none" stroke="#fff5ca" stroke-opacity=".64" stroke-width="1.5"/>
+  <rect x="48" y="63" width="160" height="129" rx="24" fill="#8b4d29" opacity=".38" transform="translate(0 5)" filter="url(#shadow)"/>
+  <rect x="48" y="63" width="160" height="129" rx="24" fill="url(#opening)"/>
+  <rect x="49" y="64" width="158" height="127" rx="23" fill="none" stroke="#6c4935" stroke-width="2"/>
+  <path d="M56 90 108 76q7-2 7 6v91q0 7-7 5l-52-14z" fill="url(#doors)"/>
+  <path d="m200 90-52-14q-7-2-7 6v91q0 7 7 5l52-14z" fill="url(#doors)"/>
+  <path d="m56 91 52-14q6-2 6 6m86 8-52-14q-6-2-6 6" fill="none" stroke="#fff9dc" stroke-width="2" stroke-opacity=".8" stroke-linecap="round"/>
+  <path d="m68 106 33-7m-33 21 33-3m-33 18 22 1m65-37 33 7m-33 11 33 3m-22 16 22-1"
+        fill="none" stroke="#976236" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M128 97v59" stroke="#e8ad62" stroke-width="2" opacity=".52"/>
+  <path d="M68 173h-5m125 0h5" stroke="#f7d496" stroke-width="3" stroke-linecap="round" opacity=".6"/>
+</svg>

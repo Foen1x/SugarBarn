@@ -410,7 +410,7 @@ extension Browser {
 
     func sortCommands(_ pane: Pane) -> [FileCommand] {
         DirectorySort.allCases.filter { $0 != .location || pane.showsSource }.map { sort in
-            let selected = !pane.sortsByRecentAccess && pane.sort == sort
+            let selected = !pane.sortsByRecentAccess && pane.sortColumn == nil && pane.sort == sort
             let ascending = selected ? !pane.ascending : true
             let icon = selected ? (pane.ascending ? "chevron.up" : "chevron.down") : "arrow.up.arrow.down"
             return .init(title: "按\(sort.rawValue)排序", icon: icon, key: sort.menuKey) { pane.setSort(sort, ascending: ascending) }

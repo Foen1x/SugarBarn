@@ -67,6 +67,7 @@ enum AppTheme: String, CaseIterable, Codable, Identifiable {
     var surfaceColor: Color { palette.map { Color(nsColor: $0.surface) } ?? Color(nsColor: .textBackgroundColor) }
     var controlColor: Color { palette.map { Color(nsColor: $0.chrome) } ?? Color(nsColor: .controlBackgroundColor) }
     var accentColor: Color { palette.map { Color(nsColor: $0.accent) } ?? .accentColor }
+    var buttonColor: Color { palette.map { Color(nsColor: $0.buttonText) } ?? .primary }
     var detailColor: Color { palette.map { Color(nsColor: $0.detail) } ?? .accentColor }
     var borderColor: Color { palette.map { Color(nsColor: $0.border) } ?? Color(nsColor: .separatorColor).opacity(0.5) }
 
@@ -99,6 +100,7 @@ struct ThemePalette {
     let detail: NSColor
     let selection: NSColor
     let border: NSColor
+    var buttonText: NSColor { text.blended(withFraction: 0.60, of: accent) ?? text }
 
     init(window: UInt32, surface: UInt32, sidebar: UInt32, chrome: UInt32, text: UInt32,
          secondaryText: UInt32, accent: UInt32, detail: UInt32, selection: UInt32, border: UInt32) {
@@ -134,7 +136,8 @@ extension EnvironmentValues {
 
 extension View {
     func appTheme(_ theme: AppTheme) -> some View {
-        environment(\.appTheme, theme)
+        buttonStyle(AppButtonStyle.automatic)
+            .environment(\.appTheme, theme)
             .tint(theme.palette.map { Color(nsColor: $0.accent) })
             .foregroundStyle(
                 theme.palette.map { AnyShapeStyle(Color(nsColor: $0.text)) } ?? AnyShapeStyle(.primary),

@@ -68,7 +68,7 @@ struct ThemeDownloadSheet: View {
                     ThemeIconPreview(package: package)
                     Link("查看下载来源", destination: package.origin)
                     Button(store.theme(package.manifest.id) == nil ? "安装主题" : "安装更新") { install(package) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(AppButtonStyle.prominent)
                 }
             }
             if let error { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }

@@ -5,6 +5,49 @@ import XCTest
 
 final class WorkspaceInteractionTests: XCTestCase {
     @MainActor
+    func testFileTreeSortsEachLevelAndSidebarSelectionReanchorsDualBrowse() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = root.appendingPathComponent("C-folder", isDirectory: true)
+        let child = folder.appendingPathComponent("Y-folder", isDirectory: true)
+        try manager.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        try manager.createDirectory(at: root.appendingPathComponent("B-folder"), withIntermediateDirectories: false)
+        for url in [root.appendingPathComponent("Z.txt"), root.appendingPathComponent("A.txt"),
+                    folder.appendingPathComponent("Z.txt"), folder.appendingPathComponent("A.txt")] {
+            try Data().write(to: url)
+        }
+        let pane = Pane(location: LocationReference(root), showHidden: false)
+        let listedFolder = try XCTUnwrap(manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [])
+            .first { $0.lastPathComponent == folder.lastPathComponent })
+        pane.navigate(LocationReference(listedFolder))
+        XCTAssertEqual(pane.dualBrowseRoot?.path, root.path)
+        pane.navigate(LocationReference(folder), startsBrowseRoot: true)
+        XCTAssertEqual(pane.dualBrowseRoot?.path, folder.path)
+        pane.navigate(LocationReference(child))
+        XCTAssertEqual(pane.dualBrowseRoot?.path, folder.path)
+        pane.jump(1)
+        XCTAssertEqual(pane.dualBrowseRoot?.path, root.path)
+
+        pane.navigate(LocationReference(root))
+        pane.viewMode = .details
+        pane.setSort(.name, ascending: false)
+        for _ in 0..<100 where pane.rows.count != 4 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(pane.rows.map(\.name), ["C-folder", "B-folder", "Z.txt", "A.txt"])
+        pane.viewMode = .directoryTree
+        let entry = try XCTUnwrap(pane.rows.first)
+        pane.setTreeExpanded(entry, expanded: true)
+        for _ in 0..<100 where pane.rows.count != 7 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(pane.rows.map(\.name), ["C-folder", "Y-folder", "Z.txt", "A.txt", "B-folder", "Z.txt", "A.txt"])
+        let childRow = try XCTUnwrap(pane.rows.first { $0.name == child.lastPathComponent })
+        XCTAssertEqual(pane.presentation.treeRows?[childRow.id]?.depth, 1)
+        pane.setSort(.name, ascending: true)
+        XCTAssertEqual(pane.rows.map(\.name), ["B-folder", "C-folder", "Y-folder", "A.txt", "Z.txt", "A.txt", "Z.txt"])
+        pane.setTreeExpanded(entry, expanded: false)
+        XCTAssertEqual(pane.rows.map(\.name), ["B-folder", "C-folder", "A.txt", "Z.txt"])
+    }
+
+    @MainActor
     func testRecentFolderDropUsesMostRecentVisitAndRespectsRecentAccessSetting() {
         let library = Library.shared
         let oldSettings = library.settings
