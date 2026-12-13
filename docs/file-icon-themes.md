@@ -1,10 +1,10 @@
 # 文件图标主题包
 
-在「设置 → 显示 → 文件图标主题」可以切换主题、浏览主题目录，或粘贴 GitHub Release 中某个 `.macosplorer-theme.zip` 的下载链接。插件安装在 `~/Library/Application Support/Macosplorer/FileIconThemes` 下，下载的主题可以离线使用。
+在「设置 → 显示 → 文件图标主题」可以切换主题、浏览主题目录，或粘贴 GitHub Release 中某个 `.macosplorer-theme.zip` 的下载链接。插件安装在 `~/Library/Application Support/SugarBarn/FileIconThemes` 下，下载的主题可以离线使用。
 
 ## 制作主题包
 
-ZIP 根目录放置 `manifest.json`、`LICENSE.txt`、`dark.json` 和 `light.json`，以及存放 PNG 图标的 `icons/`。参考 [Ayu 的清单](../Sources/Macosplorer/Resources/FileIconThemes/ayu/manifest.json)和[图标映射](../Sources/Macosplorer/Resources/FileIconThemes/ayu/dark.json)。
+ZIP 根目录放置 `manifest.json`、`LICENSE.txt`、`dark.json` 和 `light.json`，以及存放 PNG 图标的 `icons/`。参考 [Ayu 的清单](../Sources/SugarBarn/Resources/FileIconThemes/ayu/manifest.json)和[图标映射](../Sources/SugarBarn/Resources/FileIconThemes/ayu/dark.json)。
 
 - `manifest.json` 描述格式版本（当前为 1）、固定的主题 ID、名称、作者、版本和来源。版本号由数字和点组成。第三方主题建议用 `作者.主题名` 作为 ID。
 - 浅色和深色 JSON 各自提供 `file`、`folder`、`fileNames`、`fileExtensions` 和 `folderNames`，匹配项用小写，扩展名省略开头的点。两种外观共用图片时可引用同一个 PNG。

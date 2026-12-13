@@ -9,7 +9,7 @@ public struct CommandExecution: Sendable {
     public static func run(_ executable: URL, arguments: [String], environment: [String: String],
                     timeout: TimeInterval, cancel: CancellationFlag) throws -> Self {
         try cancel.check()
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Macosplorer-command-\(UUID())", isDirectory: true)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SugarBarn-command-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }

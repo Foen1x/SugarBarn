@@ -42,7 +42,7 @@ public final class SSHAskPassBroker: @unchecked Sendable {
         self.keyPath = keyPath
         self.keyPassphrase = keyPassphrase
         directory = URL(fileURLWithPath: "/tmp", isDirectory: true)
-            .appendingPathComponent("Macosplorer-ssh-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("SugarBarn-ssh-\(UUID().uuidString)", isDirectory: true)
         socket = directory.appendingPathComponent("askpass").path
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
 
@@ -63,7 +63,7 @@ public final class SSHAskPassBroker: @unchecked Sendable {
         }
 
         let directory = directory
-        let queue = DispatchQueue(label: "com.macosplorer.askpass")
+        let queue = DispatchQueue(label: "com.sugarbarn.askpass")
         listener = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         listener.setEventHandler { [weak self] in self?.handleRequest(on: fd) }
         listener.setCancelHandler {

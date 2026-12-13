@@ -3,11 +3,11 @@ import Foundation
 import UniformTypeIdentifiers
 
 public struct FileEntry: Identifiable, Hashable, Sendable {
-    public static let keys: Set<URLResourceKey> = [
+    static let listingKeys: Set<URLResourceKey> = [
         .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey,
-        .fileSizeKey, .totalFileAllocatedSizeKey, .creationDateKey, .contentModificationDateKey,
-        .contentAccessDateKey, .tagNamesKey, .contentTypeKey, .isUbiquitousItemKey
+        .fileSizeKey, .contentModificationDateKey, .contentTypeKey, .isUbiquitousItemKey
     ]
+    public static let keys = listingKeys.union([.totalFileAllocatedSizeKey, .creationDateKey, .contentAccessDateKey, .tagNamesKey])
 
     public let url: URL
     public let isDirectory: Bool
@@ -28,7 +28,12 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public var browsable: Bool { isDirectory && !isPackage }
 
     public init(_ url: URL) throws {
-        let values = try url.resourceValues(forKeys: Self.keys)
+        var typeNames: [UTType: String] = [:]
+        try self.init(url, keys: Self.keys, typeNames: &typeNames)
+    }
+
+    fileprivate init(_ url: URL, keys: Set<URLResourceKey>, typeNames: inout [UTType: String]) throws {
+        let values = try url.resourceValues(forKeys: keys)
         self.url = URL(fileURLWithPath: url.path, isDirectory: values.isDirectory == true)
         isDirectory = values.isDirectory == true
         isPackage = values.isPackage == true
@@ -42,7 +47,15 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         tags = values.tagNames ?? []
         contentType = values.contentType
         cloudStatus = CloudFileStatus.read(url, ubiquitous: values.isUbiquitousItem == true)
-        type = isLink ? "符号链接" : isAlias ? "替身" : values.contentType?.localizedDescription ?? (isDirectory ? "文件夹" : "文件")
+        if isLink { type = "符号链接" }
+        else if isAlias { type = "替身" }
+        else if let contentType, let cached = typeNames[contentType] { type = cached }
+        else if let contentType, let description = contentType.localizedDescription {
+            typeNames[contentType] = description
+            type = description
+        } else {
+            type = isDirectory ? "文件夹" : "文件"
+        }
     }
 
     public func displayName(showExtensions: Bool) -> String {
@@ -59,24 +72,29 @@ public enum DirectorySort: String, CaseIterable, Codable, Sendable {
     case name = "名称", type = "类型", size = "大小", modified = "修改时间", location = "所在目录"
 
     public func order(_ entries: [FileEntry], ascending: Bool, folderSizes: [String: Int64] = [:]) -> [FileEntry] {
-        entries.sorted { left, right in
+        guard entries.count > 1 else { return entries }
+        let names = entries.map(\.name)
+        let sizes = self == .size ? entries.map { (folderSizes.isEmpty ? nil : folderSizes[$0.id]) ?? Int64($0.size) } : []
+        let locations = self == .location ? entries.map { $0.url.deletingLastPathComponent().path } : []
+        let indexes = entries.indices.sorted { left, right in
             let result: ComparisonResult
             switch self {
-            case .name: result = left.name.localizedStandardCompare(right.name)
-            case .type: result = left.type.localizedStandardCompare(right.type)
+            case .name: result = names[left].localizedStandardCompare(names[right])
+            case .type: result = entries[left].type.localizedStandardCompare(entries[right].type)
             case .size:
-                let leftBytes = folderSizes[left.id] ?? Int64(left.size)
-                let rightBytes = folderSizes[right.id] ?? Int64(right.size)
+                let leftBytes = sizes[left]
+                let rightBytes = sizes[right]
                 result = leftBytes == rightBytes ? .orderedSame : leftBytes < rightBytes ? .orderedAscending : .orderedDescending
             case .modified:
-                result = (left.modified ?? .distantPast).compare(right.modified ?? .distantPast)
+                result = (entries[left].modified ?? .distantPast).compare(entries[right].modified ?? .distantPast)
             case .location:
-                result = left.url.deletingLastPathComponent().path.localizedStandardCompare(right.url.deletingLastPathComponent().path)
+                result = locations[left].localizedStandardCompare(locations[right])
             }
-            let byName = result == .orderedSame ? left.name.localizedStandardCompare(right.name) : result
-            if byName == .orderedSame { return left.id < right.id }
+            let byName = result == .orderedSame && self != .name ? names[left].localizedStandardCompare(names[right]) : result
+            if byName == .orderedSame { return entries[left].id < entries[right].id }
             return ascending ? byName == .orderedAscending : byName == .orderedDescending
         }
+        return indexes.map { entries[$0] }
     }
 }
 
@@ -93,10 +111,25 @@ public final class CancellationFlag: @unchecked Sendable {
 }
 
 public enum DirectoryReader {
-    public static func entries(in directory: URL, showHidden: Bool) throws -> [FileEntry] {
+    public static func entries(in directory: URL, showHidden: Bool, cancel: CancellationFlag? = nil,
+                               includeDetailMetadata: Bool = true) throws -> [FileEntry] {
+        try cancel?.check()
         let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(FileEntry.keys), options: options)
-        return urls.compactMap { try? FileEntry($0) }
+        let keys = includeDetailMetadata ? FileEntry.keys : FileEntry.listingKeys
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [], options: options)
+        var entries: [FileEntry] = []
+        entries.reserveCapacity(urls.count)
+        var typeNames: [UTType: String] = [:]
+        for url in urls {
+            try cancel?.check()
+            if let entry = autoreleasepool(invoking: {
+                defer { (url as NSURL).removeAllCachedResourceValues() }
+                return try? FileEntry(url, keys: keys, typeNames: &typeNames)
+            }) {
+                entries.append(entry)
+            }
+        }
+        return entries
     }
 
     public static func matches(_ name: String, query: String) -> Bool {
@@ -104,15 +137,15 @@ public enum DirectoryReader {
     }
 
     public static func search(
-        in directory: URL, query: String, showHidden: Bool, cancel: CancellationFlag,
+        in directory: URL, query: String, showHidden: Bool, cancel: CancellationFlag, includeDetailMetadata: Bool = true,
         onBatch: ([FileEntry], Int) -> Void
     ) throws -> Int {
-        try scan(in: directory, showHidden: showHidden, cancel: cancel, onBatch: onBatch,
+        try scan(in: directory, showHidden: showHidden, cancel: cancel, includeDetailMetadata: includeDetailMetadata, onBatch: onBatch,
                  nameMatches: { matches($0, query: query) }, include: { _ in true })
     }
 
     static func scan(
-        in directory: URL, showHidden: Bool, cancel: CancellationFlag,
+        in directory: URL, showHidden: Bool, cancel: CancellationFlag, includeDetailMetadata: Bool = true,
         onBatch: ([FileEntry], Int) -> Void, nameMatches: (String) -> Bool = { _ in true },
         include: (FileEntry) throws -> Bool
     ) throws -> Int {
@@ -120,18 +153,23 @@ public enum DirectoryReader {
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
         if !showHidden { options.insert(.skipsHiddenFiles) }
         _ = try FileIdentity(directory)
+        let keys = includeDetailMetadata ? FileEntry.keys : FileEntry.listingKeys
         guard let enumerator = FileManager.default.enumerator(
-            at: directory, includingPropertiesForKeys: Array(FileEntry.keys), options: options,
+            at: directory, includingPropertiesForKeys: [], options: options,
             errorHandler: { _, _ in skipped += 1; return !cancel.isCancelled }
         ) else { throw FileProblem("无法读取 \(directory.path)") }
         var batch: [FileEntry] = []
+        var typeNames: [UTType: String] = [:]
         for case let url as URL in enumerator {
             try cancel.check()
             // The enumerator does not descend into symbolic links.
             guard nameMatches(url.lastPathComponent) else { continue }
             do {
-                let entry = try FileEntry(url)
-                if try include(entry) { batch.append(entry) }
+                let match = try autoreleasepool {
+                    let entry = try FileEntry(url, keys: keys, typeNames: &typeNames)
+                    return try include(entry) ? entry : nil
+                }
+                if let match { batch.append(match) }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

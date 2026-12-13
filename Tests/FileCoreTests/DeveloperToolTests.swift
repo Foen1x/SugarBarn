@@ -14,7 +14,7 @@ final class DeveloperToolTests: XCTestCase {
             try Data(("initial content for " + path + "\n").utf8).write(to: root.appendingPathComponent(path))
         }
         try git(["add", "."], root)
-        try git(["-c", "user.name=Macosplorer Test", "-c", "user.email=test@example.invalid",
+        try git(["-c", "user.name=SugarBarn Test", "-c", "user.email=test@example.invalid",
                  "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "initial"], root)
         try git(["mv", "--", oldPath, newPath], root)
         try Data("modified\n".utf8).write(to: inside.appendingPathComponent("edited"))

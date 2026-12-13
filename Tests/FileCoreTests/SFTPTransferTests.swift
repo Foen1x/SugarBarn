@@ -48,7 +48,7 @@ final class SFTPTransferTests: XCTestCase {
     }
 
     func testLiveLegacySCPUsesKnownNonstandardPortAndQuotedPath() throws {
-        let legacyPort = ProcessInfo.processInfo.environment["MACOSPLORER_LEGACY_SSH_FIXTURE_PORT"].flatMap(Int.init)
+        let legacyPort = ProcessInfo.processInfo.environment["SUGARBARN_LEGACY_SSH_FIXTURE_PORT"].flatMap(Int.init)
         let service = try Fixture(portOverride: legacyPort)
         var connection = service.connection
         connection.permitsLegacySCP = true

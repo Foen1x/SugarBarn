@@ -110,7 +110,7 @@ public extension SSHConnection {
     func sftpArguments(options: SSHLaunchOptions) throws -> [String] { try launchArguments(options: options, intent: .sftp) }
 
     func testShell(options: SSHLaunchOptions = .init(), requirePTY: Bool = false, cancel: CancellationFlag) throws -> SSHProbe.Capability {
-        let marker = "macosplorer-login-" + UUID().uuidString.lowercased()
+        let marker = "sugarbarn-login-" + UUID().uuidString.lowercased()
         let command = "printf '%s' " + marker
         let result = try CommandExecution.run(OpenSSH.executable, arguments: launchArguments(options: options,
             intent: requirePTY ? .terminal(command) : .command(command)), environment: launchEnvironment(options), timeout: 20, cancel: cancel)
@@ -127,7 +127,7 @@ public extension SSHConnection {
         if let helper = options.askPassExecutable, let socket = options.askPassSocket {
             environment["SSH_ASKPASS_REQUIRE"] = "force"
             environment["SSH_ASKPASS"] = helper.path
-            environment["MACOSPLORER_ASKPASS_SOCKET"] = socket
+            environment["SUGARBARN_ASKPASS_SOCKET"] = socket
         }
         return environment
     }
@@ -144,7 +144,7 @@ public extension SSHConnection {
         let staging: URL?
         if uploading { staging = nil }
         else {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Macosplorer-SCP-incoming-\(UUID())")
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SugarBarn-SCP-incoming-\(UUID())")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
             staging = directory

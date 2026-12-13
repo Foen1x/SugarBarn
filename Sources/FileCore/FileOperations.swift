@@ -263,7 +263,7 @@ public enum FileOperations {
         }
 
         // Stage on the destination volume so the final publish is a single rename.
-        let staging = directory.appendingPathComponent(".macosplorer-\(UUID().uuidString)", isDirectory: true)
+        let staging = directory.appendingPathComponent(".sugarbarn-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         let stagingID = try FileIdentity(staging)
@@ -305,7 +305,7 @@ public enum FileOperations {
                 }
                 // One atomic rename removes the original path only after target publication.
                 let sourceStaging = source.deletingLastPathComponent()
-                    .appendingPathComponent(".macosplorer-moved-\(UUID().uuidString)")
+                    .appendingPathComponent(".sugarbarn-moved-\(UUID().uuidString)")
                 try renameItem(source, sourceStaging, flags: UInt32(RENAME_EXCL))
                 do {
                     try FileManager.default.removeItem(at: sourceStaging)

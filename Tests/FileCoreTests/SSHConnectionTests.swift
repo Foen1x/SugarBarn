@@ -98,7 +98,7 @@ final class SSHConnectionTests: XCTestCase {
         XCTAssertTrue(limitedProbe.sftp.available, limitedProbe.sftp.detail)
         XCTAssertTrue(limitedProbe.root.detail.contains("无读取权限"), limitedProbe.root.detail)
 
-        if let readOnlyPort = values["MACOSPLORER_READ_ONLY_SFTP_PORT"].flatMap(Int.init) {
+        if let readOnlyPort = values["SUGARBARN_READ_ONLY_SFTP_PORT"].flatMap(Int.init) {
             limited.port = readOnlyPort
             let readOnlyHosts = fixture.appendingPathComponent("readonly-\(UUID()).known_hosts")
             defer { try? FileManager.default.removeItem(at: readOnlyHosts) }

@@ -126,7 +126,7 @@ public final class SFTPClient: @unchecked Sendable {
     private(set) public var extensions: [String: String] = [:]
 
     init(arguments: [String], environment: [String: String], cancel: CancellationFlag) throws {
-        logDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("Macosplorer-sftp-\(UUID())", isDirectory: true)
+        logDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("SugarBarn-sftp-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         errors = logDirectory.appendingPathComponent("diagnostics")
@@ -344,7 +344,7 @@ public final class SFTPClient: @unchecked Sendable {
             if readOnly { return "服务器文件系统只读" }
         }
         // OPEN with WRITE and without CREAT or TRUNC detects read-only subsystems without writing a file.
-        let probe = try directory.appending(".macosplorer-access-\(UUID().uuidString)")
+        let probe = try directory.appending(".sugarbarn-access-\(UUID().uuidString)")
         do {
             let handle = try open(probe, mode: .resume, cancel: cancel)
             try close(handle, cancel: cancel)

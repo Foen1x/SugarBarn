@@ -109,10 +109,10 @@ public struct AdvancedSearch: Codable, Equatable, Sendable {
 
 extension DirectoryReader {
     public static func search(
-        in directory: URL, criteria: AdvancedSearch, showHidden: Bool, cancel: CancellationFlag,
+        in directory: URL, criteria: AdvancedSearch, showHidden: Bool, cancel: CancellationFlag, includeDetailMetadata: Bool = true,
         onBatch: ([FileEntry], Int) -> Void
     ) throws -> Int {
-        try scan(in: directory, showHidden: showHidden, cancel: cancel, onBatch: onBatch) { entry in
+        try scan(in: directory, showHidden: showHidden, cancel: cancel, includeDetailMetadata: includeDetailMetadata, onBatch: onBatch) { entry in
             try criteria.matches(entry, cancel: cancel)
         }
     }

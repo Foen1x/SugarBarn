@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Macosplorer theme ZIPs and their GitHub Release catalog."""
+"""Build SugarBarn theme ZIPs and their GitHub Release catalog."""
 
 import argparse
 import hashlib
@@ -18,7 +18,7 @@ def add(archive, name, contents):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--themes", type=Path, default=REPO / "Sources/Macosplorer/Resources/FileIconThemes",
+    parser.add_argument("--themes", type=Path, default=REPO / "Sources/SugarBarn/Resources/FileIconThemes",
                         help="Directory with catalog.json and one subdirectory per theme")
     parser.add_argument("--base-url", default=ASSET_ROOT, help="GitHub Release URL prefix for attachments")
     args = parser.parse_args()

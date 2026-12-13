@@ -224,7 +224,7 @@ final class FileCoreTests: XCTestCase {
     func testCrossVolumeInterruptionAndRetry() throws {
         let mount = try folder("mounted")
         let image = root.appendingPathComponent("transfer.sparseimage")
-        try diskImage(["create", "-size", "384m", "-type", "SPARSE", "-fs", "APFS", "-volname", "Macosplorer Test", image.path])
+        try diskImage(["create", "-size", "384m", "-type", "SPARSE", "-fs", "APFS", "-volname", "SugarBarn Test", image.path])
         try diskImage(["attach", "-nobrowse", "-mountpoint", mount.path, image.path])
         defer { try? diskImage(["detach", "-force", mount.path]) }
         let volume = try VolumeReference(mount)

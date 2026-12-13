@@ -2,7 +2,8 @@
 set -euo pipefail
 
 mode="${1:-run}"
-app_name=Macosplorer
+configuration="${SUGARBARN_BUILD_CONFIGURATION:-debug}"
+app_name=SugarBarn
 bundle_id=io.github.llmstudy.macosplorer
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app="$root/dist/$app_name.app"
@@ -10,21 +11,33 @@ contents="$app/Contents"
 binary="$contents/MacOS/$app_name"
 
 cd "$root"
-swift build
-build_dir="$(swift build --show-bin-path)"
+swift build -c "$configuration"
+build_dir="$(swift build -c "$configuration" --show-bin-path)"
 build_binary="$build_dir/$app_name"
 pkill -x "$app_name" >/dev/null 2>&1 || true
+legacy_app="$root/dist/Macosplorer.app"
+while IFS= read -r pid; do
+  if [[ "$(ps -p "$pid" -o comm=)" == "$legacy_app/Contents/MacOS/Macosplorer" ]]; then
+    kill "$pid" 2>/dev/null || true
+  fi
+done < <(pgrep -x Macosplorer || true)
+if [[ ! -e "$app" && -d "$legacy_app" ]]; then
+  mv "$legacy_app" "$app"
+  mv "$contents/MacOS/Macosplorer" "$binary"
+  mv "$contents/Helpers/MacosplorerAskPass" "$contents/Helpers/SugarBarnAskPass"
+  mv "$contents/Resources/Macosplorer_Macosplorer.bundle" "$contents/Resources/SugarBarn_SugarBarn.bundle"
+fi
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$build_binary" "$binary"
 mkdir -p "$contents/Helpers"
-cp "$build_dir/MacosplorerAskPass" "$contents/Helpers/MacosplorerAskPass"
-/usr/bin/codesign --force --sign - "$contents/Helpers/MacosplorerAskPass"
-resource_bundle="Macosplorer_Macosplorer.bundle"
+cp "$build_dir/SugarBarnAskPass" "$contents/Helpers/SugarBarnAskPass"
+/usr/bin/codesign --force --sign - "$contents/Helpers/SugarBarnAskPass"
+resource_bundle="SugarBarn_SugarBarn.bundle"
 resource_destination="$contents/Resources/$resource_bundle"
 mkdir -p "$resource_destination"
 /usr/bin/rsync -a --delete "$build_dir/$resource_bundle/" "$resource_destination/"
 
-icon_work="$(mktemp -d "${TMPDIR:-/tmp}/macosplorer-icon.XXXXXX")"
+icon_work="$(mktemp -d "${TMPDIR:-/tmp}/sugarbarn-icon.XXXXXX")"
 trap 'rm -r "$icon_work"' EXIT
 iconset="$icon_work/AppIcon.iconset"
 mkdir "$iconset"
@@ -59,6 +72,7 @@ PLIST
 /usr/bin/codesign --force --sign - "$app"
 
 case "$mode" in
+  --build) printf '%s\n' "$app" ;;
   run) /usr/bin/open -n "$app" ;;
   --debug) lldb -- "$binary" ;;
   --logs)
@@ -78,5 +92,5 @@ case "$mode" in
     echo "$app_name did not launch" >&2
     exit 1
     ;;
-  *) echo "usage: $0 [run|--debug|--logs|--telemetry|--verify]" >&2; exit 2 ;;
+  *) echo "usage: $0 [run|--build|--debug|--logs|--telemetry|--verify]" >&2; exit 2 ;;
 esac

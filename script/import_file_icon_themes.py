@@ -197,7 +197,7 @@ def main():
     renderer = shutil.which("rsvg-convert")
     if not args.metadata_only and not renderer:
         parser.error("rsvg-convert is required to import the artwork")
-    resources = Path(__file__).resolve().parents[1] / "Sources/Macosplorer/Resources/FileIconThemes"
+    resources = Path(__file__).resolve().parents[1] / "Sources/SugarBarn/Resources/FileIconThemes"
     write_json(resources / "catalog.json", list(THEMES))
 
     for theme in args.theme or THEMES:

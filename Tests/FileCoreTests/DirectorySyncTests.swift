@@ -247,8 +247,8 @@ final class DirectorySyncTests: XCTestCase {
     func testConfirmedMirrorDeletesTargetOnlyTreeAndKeepsCopies() throws {
         let fixture = try Fixture()
         let suffix = UUID().uuidString
-        let directory = "macosplorer-sync-folder-" + suffix
-        let file = "macosplorer-sync-file-" + suffix
+        let directory = "sugarbarn-sync-folder-" + suffix
+        let file = "sugarbarn-sync-file-" + suffix
         let folder = try FileOperations.create(in: fixture.right, name: directory, isDirectory: true)
         try Data("extra".utf8).write(to: folder.appendingPathComponent(file))
         try Data("source".utf8).write(to: fixture.left.appendingPathComponent("keep.txt"))

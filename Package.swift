@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "Macosplorer",
+    name: "SugarBarn",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "Macosplorer", targets: ["Macosplorer"]),
-        .executable(name: "MacosplorerAskPass", targets: ["MacosplorerAskPass"])
+        .executable(name: "SugarBarn", targets: ["SugarBarn"]),
+        .executable(name: "SugarBarnAskPass", targets: ["SugarBarnAskPass"])
     ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.18.0")
@@ -15,12 +15,12 @@ let package = Package(
         .systemLibrary(name: "CLibArchive"),
         .target(name: "FileCore", dependencies: ["CLibArchive"]),
         .executableTarget(
-            name: "Macosplorer",
+            name: "SugarBarn",
             dependencies: ["FileCore", .product(name: "SwiftTerm", package: "SwiftTerm")],
             resources: [.copy("Resources/AppIcons"), .copy("Resources/FileIconThemes")]
         ),
-        .executableTarget(name: "MacosplorerAskPass", dependencies: ["FileCore"]),
+        .executableTarget(name: "SugarBarnAskPass", dependencies: ["FileCore"]),
         .testTarget(name: "FileCoreTests", dependencies: ["FileCore"]),
-        .testTarget(name: "MacosplorerTests", dependencies: ["Macosplorer"])
+        .testTarget(name: "SugarBarnTests", dependencies: ["SugarBarn"])
     ]
 )
