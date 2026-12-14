@@ -79,6 +79,14 @@ enum TabCacheLifetime: Int, Codable, CaseIterable, Identifiable {
 }
 
 struct Preferences: Codable {
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case startup, startupFolder, newTabLocation, newTabFolder, tabCacheLifetime, collapsesSearchField
+        case recordsClipboardHistory, showsRecentFoldersDuringDrag, quickAccessOrder, hiddenQuickAccess
+        case shortcuts, keys, terminalShortcut, actionSearchShortcut, externalDiffTool, hidden, extensions, checkboxes
+        case appIcon, theme, fileIconTheme, detailColumns, cachesFolderSizes, hiddenSidebarSections, sidebarSectionOrder
+        case sidebarItemIcons
+    }
+
     var startup: Startup = .folder
     var startupFolder: LocationReference?
     var newTabLocation: NewTabLocation?
@@ -104,6 +112,7 @@ struct Preferences: Codable {
     var cachesFolderSizes: Bool?
     var hiddenSidebarSections: Set<SidebarSection>?
     var sidebarSectionOrder: [SidebarSection]?
+    var sidebarItemIcons: [String: [String: String]]?
 
     var orderedSidebarSections: [SidebarSection] {
         var seen = Set<SidebarSection>()
@@ -158,6 +167,7 @@ struct PaneViewSnapshot: Codable {
     var usesDefaultColumns: Bool? = nil
     var sortsByRecentAccess: Bool? = nil
     var sortColumn: DetailColumn? = nil
+    var directoryTreeOrder: DirectoryTreeOrder? = nil
 }
 
 struct NamedWorkspace: Identifiable, Codable {
@@ -192,6 +202,9 @@ final class Library {
             }
             if settings.selectedTheme != oldValue.selectedTheme {
                 settings.selectedTheme.applyAppearance()
+            }
+            if settings.clipboardHistoryEnabled != oldValue.clipboardHistoryEnabled {
+                FileClipboard.shared.monitorForeground(NSApp.isActive)
             }
             if oldValue.cachesFolderSizes == true, settings.cachesFolderSizes != true {
                 FolderSizeCache.shared.removeAll()
@@ -228,6 +241,9 @@ final class Library {
         }
     }
     var preferencesSection = PreferencesSection.general
+    var importedProxyRevision = 0
+    var importedLoginItemRevision = 0
+    var importedRemoteRevision = 0
     var editingRemoteMaps = false
     var selectedRemoteMapID: UUID?
     var selectedSSHConnectionID: UUID?

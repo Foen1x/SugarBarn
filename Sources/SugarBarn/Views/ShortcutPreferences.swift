@@ -72,10 +72,13 @@ struct ShortcutPreferences: View {
             .accessibilityLabel("设置 \(action.title) 快捷键")
         }
         .contextMenu {
-            Button("录制快捷键…") { recording = action }
-            Button("清除快捷键") { update { $0.shortcuts = ($0.shortcuts ?? [:]).merging([action.id: .unassigned]) { _, new in new } } }
+            Button("录制快捷键…", systemImage: "keyboard") { recording = action }
+                .labelStyle(.titleAndIcon)
+            Button("清除快捷键", systemImage: "xmark.circle") { update { $0.shortcuts = ($0.shortcuts ?? [:]).merging([action.id: .unassigned]) { _, new in new } } }
+                .labelStyle(.titleAndIcon)
                 .disabled(label.isEmpty)
-            Button("恢复默认") { update { $0.shortcuts?[action.id] = nil } }
+            Button("恢复默认", systemImage: "arrow.uturn.backward") { update { $0.shortcuts?[action.id] = nil } }
+                .labelStyle(.titleAndIcon)
                 .disabled(library.settings.shortcuts?[action.id] == nil)
         }
     }

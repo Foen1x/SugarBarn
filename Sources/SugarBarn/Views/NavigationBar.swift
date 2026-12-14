@@ -172,7 +172,6 @@ struct NavigationBar: View {
                         if index > 0 { Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.secondary) }
                         Button(index == 0 ? "/" : url.lastPathComponent) { browser.go(url) }
                             .buttonStyle(AppButtonStyle.plain).help(url.path)
-                            .contextMenu { ConfiguredMenuActions(browser: browser, object: .breadcrumb, defaults: browser.breadcrumbMenu(url)) }
                             .modifier(KeyboardContextMenu { browser.configuredMenu(.breadcrumb, defaults: browser.breadcrumbMenu(url)) })
                     }
                 } else { Text("无可用目录").foregroundStyle(.secondary) }
@@ -274,9 +273,8 @@ extension Browser {
         let reference = FileReference(url, follow: true)
         return MenuParts(primary: [
             FileCommand(title: "复制此级路径", icon: "link", key: "path") { self.copyPaths([url]) },
-            FileCommand(title: "在新标签打开", icon: "plus.square", key: "newTab") { self.openTab(LocationReference(url)) },
-            self.terminalCommand(url)
-        ].map { $0.validating([reference]) })
+            FileCommand(title: "在新标签打开", icon: "plus.square", key: "newTab") { self.openTab(LocationReference(url)) }
+        ].map { $0.validating([reference]) }, more: [terminalCommand(url).validating([reference])])
     }
 
     func breadcrumbSegments(_ url: URL) -> [URL] {
@@ -421,16 +419,16 @@ struct CommandBar: View {
             $0.kind != .command || ($0.key.flatMap { commands[$0] } != nil)
         })
         GeometryReader { geometry in
-            let fitted = layout.fitted(to: geometry.size.width)
+            let fitted = layout.fitted(to: geometry.size.width, split: browser.tab.split)
             HStack(spacing: 4) {
                 ForEach(fitted.visible) { item in
                     switch item.kind {
                     case .command:
                         if let key = item.key, let command = commands[key] {
                             let width = layout.width(of: item)
-                            if key == "folder", layout.items.contains(where: { $0.key == "text" }), let text = commands["text"] {
+                            if key == "folder", let text = commands["text"] {
                                 HStack(spacing: 0) {
-                                    tool(item, command: command, width: width - 28)
+                                    tool(item, command: command, width: width - ToolbarLayout.newMenuWidth)
                                     newOptions([command, text])
                                 }
                             } else {
@@ -438,7 +436,7 @@ struct CommandBar: View {
                             }
                         }
                     case .separator:
-                        Divider().frame(height: 24)
+                        Divider().opacity(0.5).frame(height: 24)
                             .frame(width: layout.width(of: item, compressed: fitted.compressed))
                     case .flexibleSpace:
                         Spacer(minLength: layout.width(of: item, compressed: fitted.compressed))
@@ -448,9 +446,13 @@ struct CommandBar: View {
                     ToolbarMenuButton(title: "更多", icon: "ellipsis.circle", width: 44, help: "更多工具栏命令") {
                         let menu = NSMenu()
                         menu.autoenablesItems = false
+                        let hasText = fitted.overflow.contains { $0.key == "text" }
                         for item in fitted.overflow {
                             if let key = item.key, let command = commands[key] {
                                 menu.addItem(ActionMenuItem(command))
+                                if key == "folder", !hasText, let text = commands["text"] {
+                                    menu.addItem(ActionMenuItem(text))
+                                }
                             } else if item.kind == .separator {
                                 menu.addItem(.separator())
                             }
@@ -462,7 +464,7 @@ struct CommandBar: View {
                 Button {
                     browser.showingToolbarEditor = true
                 } label: {
-                    ToolbarButtonLabel(title: "自定", icon: "slider.horizontal.3", width: 44)
+                    ToolbarButtonLabel(title: "自定义", icon: "slider.horizontal.3", width: 44)
                         .modifier(ToolbarHover())
                 }
                 .buttonStyle(AppButtonStyle.plain)
@@ -470,14 +472,17 @@ struct CommandBar: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .contextMenu { Button("自定工具栏…") { browser.showingToolbarEditor = true } }
+            .contextMenu {
+                Button("自定工具栏…", systemImage: "slider.horizontal.3") { browser.showingToolbarEditor = true }
+                    .labelStyle(.titleAndIcon)
+            }
         }
         .frame(height: 46)
         .padding(.horizontal, 9)
     }
 
     private func newOptions(_ commands: [FileCommand]) -> some View {
-        ToolbarMenuButton(title: "选项", icon: "chevron.down", width: 28, help: "新建目录或文件") {
+        ToolbarMenuButton(title: "选项", icon: "chevron.down", width: ToolbarLayout.newMenuWidth, help: "新建目录或文件") {
             commandMenu(commands)
         }
     }

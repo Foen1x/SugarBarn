@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import FileCore
 @testable import SugarBarn
@@ -26,19 +27,60 @@ final class CommandLayoutTests: XCTestCase {
         ])
         let restored = try JSONDecoder().decode(ToolbarLayout.self, from: JSONEncoder().encode(layout))
         XCTAssertEqual(restored, layout)
-        let narrow = restored.fitted(to: 345)
+        let narrow = restored.fitted(to: 345, split: true)
         XCTAssertEqual(narrow.visible.compactMap(\.key), ["terminal"])
         XCTAssertEqual(narrow.overflow.compactMap(\.key), ["copyAcross", "rename", "tasks"])
-        let wide = restored.fitted(to: 800)
+        let wide = restored.fitted(to: 800, split: true)
         XCTAssertEqual(wide.visible.compactMap(\.key), ["terminal", "copyAcross", "rename", "tasks"])
         XCTAssertTrue(wide.overflow.isEmpty)
+        let single = restored.fitted(to: 345, split: false)
+        XCTAssertEqual((single.visible + single.overflow).compactMap(\.key), ["terminal", "rename", "tasks"])
+    }
+
+    func testDefaultToolbarOrderWithAndWithoutSplitPanes() {
+        let defaults = ToolbarLayout.productDefault
+        let beforeSplit = ["dualBrowse", "directoryTree", "list", "icons", "columns", "split",
+                           "refresh", "folder", "cut", "copy", "paste", "undo"]
+        let afterSplit = ["collect", "share", "preview", "inspector", "hidden", "tasks", "terminal"]
+        let splitCommands = ["copyAcross", "moveAcross", "compare", "directorySync"]
+        let single = defaults.fitted(to: 1550, split: false)
+        XCTAssertEqual(single.visible.compactMap(\.key), beforeSplit + afterSplit)
+        let beforeSplitButton = zip(single.visible, single.visible.dropFirst()).first { $0.1.key == "split" }?.0
+        XCTAssertEqual(beforeSplitButton?.kind, .separator)
+        XCTAssertTrue(single.overflow.isEmpty)
+        let dual = defaults.fitted(to: 1550, split: true)
+        XCTAssertEqual(dual.visible.compactMap(\.key), beforeSplit + splitCommands + afterSplit)
+        XCTAssertTrue(dual.overflow.isEmpty)
+        let narrow = defaults.fitted(to: 300, split: false)
+        XCTAssertEqual((narrow.visible + narrow.overflow).compactMap(\.key), beforeSplit + afterSplit)
+        XCTAssertEqual(toolbarCommandName("dualBrowse"), "目录浏览")
+        XCTAssertEqual(toolbarButtonTitle("compress", commandTitle: toolbarCommandName("compress")), "压缩…")
     }
 
     func testContextLayoutDefaultsKeepObjectsAndSectionsDistinct() {
         XCTAssertEqual(MenuObject.file.defaults.first { $0.id == "path" }?.section, .primary)
-        XCTAssertEqual(MenuObject.directory.defaults.first { $0.id == "path" }?.section, .more)
+        XCTAssertEqual(MenuObject.directory.defaults.first { $0.id == "path" }?.section, .primary)
+        XCTAssertEqual(MenuObject.directory.defaults.first { $0.id == "collect" }?.section, .primary)
         XCTAssertEqual(MenuObject.column.defaults.first { $0.id == "group.type" }?.section, .primary)
         XCTAssertEqual(MenuObject.column.defaults.first { $0.id == "column.modified" }?.section, .more)
+    }
+
+    func testContextMenuStaysInsideVisibleDisplayAtBothVerticalEdges() {
+        let display = NSRect(x: -1200, y: 40, width: 1200, height: 700)
+        let size = NSSize(width: 240, height: 330)
+        XCTAssertEqual(contextMenuOrigin(at: NSPoint(x: -600, y: 450), size: size, visibleFrame: display),
+                       NSPoint(x: -600, y: 450))
+        XCTAssertEqual(contextMenuOrigin(at: NSPoint(x: -40, y: 45), size: size, visibleFrame: display),
+                       NSPoint(x: -240, y: 375))
+        XCTAssertEqual(contextMenuOrigin(at: NSPoint(x: -580, y: 200), size: size, visibleFrame: display),
+                       NSPoint(x: -580, y: 530))
+        XCTAssertEqual(contextMenuOrigin(at: NSPoint(x: -600, y: 370), size: size, visibleFrame: display),
+                       NSPoint(x: -600, y: 370))
+        XCTAssertEqual(contextMenuOrigin(at: NSPoint(x: -600, y: 738), size: size, visibleFrame: display),
+                       NSPoint(x: -600, y: 738))
+        XCTAssertEqual(contextMenuOrigin(at: NSPoint(x: -600, y: 340),
+                                         size: NSSize(width: 1500, height: 740), visibleFrame: display),
+                       NSPoint(x: -1200, y: 740))
     }
 
     @MainActor
@@ -50,12 +92,99 @@ final class CommandLayoutTests: XCTestCase {
                        ["open", "preview", "|", "path", "|", "collect"])
     }
 
+    @MainActor
+    func testFileMenusAlignDefaultOrderAndKeepRequiredActionsAtFirstLevel() throws {
+        let root = try FileOperations.create(in: FileManager.default.temporaryDirectory, name: UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try FileEntry(FileOperations.create(in: root, name: "first.txt", isDirectory: false))
+        let second = try FileEntry(FileOperations.create(in: root, name: "second.txt", isDirectory: false))
+        let folder = try FileEntry(FileOperations.create(in: root, name: "folder", isDirectory: true))
+        let archive = try FileEntry(FileOperations.create(in: root, name: "example.ZIP", isDirectory: false))
+        let browser = Browser()
+        browser.workspaceID = nil
+        let originalLayouts = browser.library.menuLayouts
+        defer { browser.library.menuLayouts = originalLayouts }
+
+        let expected = ["open", "preview", "path", "collect", "rename", "copy", "cut",
+                        "copyAcross", "moveAcross", "share", "trash"]
+        for (object, entries) in [(MenuObject.file, [first]), (.selection, [first, second])] {
+            browser.library.menuLayouts[object] = nil
+            let menu = browser.contextMenu(pane: browser.pane, entries: entries)
+            XCTAssertEqual(menu.items.compactMap { ($0 as? ActionMenuItem)?.commandKey }, expected)
+            XCTAssertEqual(object.defaults.filter { $0.section == .primary && $0.id != "extract" }.map(\.id), expected)
+        }
+
+        let oldLayout = [MenuPlacement(id: "copy", section: .hidden), MenuPlacement(id: "cut", section: .more),
+                         MenuPlacement(id: "share", section: .more), MenuPlacement(id: "path", section: .more),
+                         MenuPlacement(id: "copyAcross", section: .more), MenuPlacement(id: "moveAcross", section: .hidden),
+                         MenuPlacement(id: "extract", section: .more),
+                         MenuPlacement(id: "pin", section: .primary), MenuPlacement(id: "terminal", section: .primary)]
+        for object in [MenuObject.file, .directory, .selection, .searchResult] {
+            browser.library.menuLayouts[object] = oldLayout
+            for key in ["copy", "cut", "copyAcross", "moveAcross", "share"] {
+                XCTAssertEqual(object.defaults.first { $0.id == key }?.section, .primary)
+            }
+        }
+
+        for entries in [[first], [folder], [first, second], [archive], [first, archive]] {
+            let menu = browser.contextMenu(pane: browser.pane, entries: entries)
+            let actions = menu.items.compactMap { $0 as? ActionMenuItem }
+            let copy = try XCTUnwrap(actions.first { $0.commandKey == "copy" })
+            let cut = try XCTUnwrap(actions.first { $0.commandKey == "cut" })
+            XCTAssertTrue(copy.title.hasPrefix("复制 \(entries.count) 项"))
+            XCTAssertTrue(copy.isEnabled)
+            XCTAssertNotNil(copy.image)
+            XCTAssertNotNil(cut.image)
+            XCTAssertTrue(actions.contains { $0.commandKey == "share" })
+            XCTAssertTrue(actions.contains { $0.commandKey == "copyAcross" })
+            XCTAssertTrue(actions.contains { $0.commandKey == "moveAcross" })
+            XCTAssertEqual(actions.first { $0.commandKey == "extract" }?.isEnabled, entries == [archive] ? true : nil)
+            XCTAssertEqual(menu.items.last?.title, "更多")
+            XCTAssertTrue(actions.contains { $0.commandKey == "trash" })
+            let more = try XCTUnwrap(menu.items.last?.submenu)
+            XCTAssertEqual(more.items.last?.title, "自定义此菜单…")
+            let moreKeys = more.items.compactMap { ($0 as? ActionMenuItem)?.commandKey }
+            XCTAssertTrue(moreKeys.filter { ["copyAcross", "moveAcross", "extract"].contains($0) }.isEmpty)
+            XCTAssertEqual(moreKeys.contains("path"), entries != [folder])
+            if entries == [folder] {
+                XCTAssertTrue(actions.contains { $0.commandKey == "path" })
+                XCTAssertTrue(actions.contains { $0.commandKey == "collect" })
+            }
+            XCTAssertTrue(menu.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.image != nil })
+            XCTAssertTrue(more.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.image != nil })
+            XCTAssertFalse(actions.contains { $0.commandKey == "pin" })
+            XCTAssertEqual(moreKeys.contains("pin"), entries == [folder])
+            XCTAssertFalse(actions.contains { $0.commandKey == "terminal" })
+            XCTAssertEqual(moreKeys.contains("terminal"), entries == [folder])
+        }
+
+        let treeMenu = browser.configuredMenu(.directory, defaults: browser.directoryNodeCommands(folder.url, in: browser.pane))
+        let treeMore = try XCTUnwrap(treeMenu.items.last?.submenu)
+        XCTAssertTrue(treeMenu.items.contains { ($0 as? ActionMenuItem)?.commandKey == "path" })
+        XCTAssertTrue(treeMenu.items.contains { ($0 as? ActionMenuItem)?.commandKey == "collect" })
+        XCTAssertEqual(treeMore.items.last?.title, "自定义此菜单…")
+        XCTAssertTrue(treeMore.items.contains { ($0 as? ActionMenuItem)?.commandKey == "pin" })
+        XCTAssertTrue(treeMore.items.contains { ($0 as? ActionMenuItem)?.commandKey == "terminal" })
+
+        let background = browser.contextMenu(pane: browser.pane, entries: [])
+        let breadcrumb = browser.configuredMenu(.breadcrumb, defaults: browser.breadcrumbMenu(root))
+        for menu in [background, breadcrumb] {
+            XCTAssertFalse(menu.items.contains { ($0 as? ActionMenuItem)?.commandKey == "terminal" })
+            let more = try XCTUnwrap(menu.items.last?.submenu)
+            XCTAssertTrue(more.items.contains { ($0 as? ActionMenuItem)?.commandKey == "terminal" })
+        }
+
+        let emptyMenu = browser.configuredMenu(.background, defaults: MenuParts(primary: []))
+        XCTAssertEqual(emptyMenu.items.map(\.title), ["更多"])
+        XCTAssertEqual(emptyMenu.items.first?.submenu?.items.map(\.title), ["自定义此菜单…"])
+    }
+
     func testToolbarPreservesAdjacentSpacingAndSeparatorBetweenCommands() {
         let layout = ToolbarLayout(items: [
             ToolbarItem("copy"), ToolbarItem(kind: .separator), ToolbarItem(kind: .flexibleSpace),
             ToolbarItem(kind: .separator), ToolbarItem("rename")
         ])
-        XCTAssertEqual(layout.fitted(to: 600).visible.map(\.kind), [.command, .separator, .flexibleSpace, .command])
+        XCTAssertEqual(layout.fitted(to: 600, split: false).visible.map(\.kind), [.command, .separator, .flexibleSpace, .command])
     }
 
     @MainActor

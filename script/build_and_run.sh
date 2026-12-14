@@ -5,22 +5,59 @@ mode="${1:-run}"
 configuration="${SUGARBARN_BUILD_CONFIGURATION:-debug}"
 app_name=SugarBarn
 bundle_id=io.github.llmstudy.macosplorer
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 app="$root/dist/$app_name.app"
 contents="$app/Contents"
 binary="$contents/MacOS/$app_name"
+legacy_app="$root/dist/Macosplorer.app"
+
+stop_workspace_app() {
+  local executable="$1" pid attempt
+  while IFS= read -r pid; do
+    [[ "$(ps -p "$pid" -o comm=)" == "$executable" ]] || continue
+    kill "$pid" 2>/dev/null || true
+    for attempt in {1..50}; do
+      [[ "$(ps -p "$pid" -o comm=)" == "$executable" ]] || break
+      sleep 0.1
+    done
+    if [[ "$(ps -p "$pid" -o comm=)" == "$executable" ]]; then
+      printf 'Could not stop %s (PID %s)\n' "$executable" "$pid" >&2
+      return 1
+    fi
+  done < <(pgrep -x "${executable##*/}" || true)
+}
+
+launch_workspace_app() {
+  /usr/bin/open -n "$app"
+  /usr/bin/osascript -l JavaScript - "$app" <<'JXA'
+ObjC.import('AppKit')
+
+function run([path]) {
+    const workspace = $.NSWorkspace.sharedWorkspace
+    for (let attempt = 0; attempt < 60; attempt++) {
+        const apps = workspace.runningApplications
+        for (let index = 0; index < apps.count; index++) {
+            const app = apps.objectAtIndex(index)
+            if (!app.finishedLaunching || app.bundleURL.isNil() || ObjC.unwrap(app.bundleURL.path) !== path) continue
+            if (app.hidden && !app.unhide) continue
+            if (!app.active) {
+                app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps | $.NSApplicationActivateAllWindows)
+            }
+            return `Started ${path} (PID ${app.processIdentifier})`
+        }
+        delay(0.25)
+    }
+    throw new Error(`The workspace app did not finish launching: ${path}`)
+}
+JXA
+}
 
 cd "$root"
 swift build -c "$configuration"
 build_dir="$(swift build -c "$configuration" --show-bin-path)"
 build_binary="$build_dir/$app_name"
-pkill -x "$app_name" >/dev/null 2>&1 || true
-legacy_app="$root/dist/Macosplorer.app"
-while IFS= read -r pid; do
-  if [[ "$(ps -p "$pid" -o comm=)" == "$legacy_app/Contents/MacOS/Macosplorer" ]]; then
-    kill "$pid" 2>/dev/null || true
-  fi
-done < <(pgrep -x Macosplorer || true)
+stop_workspace_app "$binary"
+stop_workspace_app "$legacy_app/Contents/MacOS/Macosplorer"
 if [[ ! -e "$app" && -d "$legacy_app" ]]; then
   mv "$legacy_app" "$app"
   mv "$contents/MacOS/Macosplorer" "$binary"
@@ -73,24 +110,15 @@ PLIST
 
 case "$mode" in
   --build) printf '%s\n' "$app" ;;
-  run) /usr/bin/open -n "$app" ;;
+  run|--verify) launch_workspace_app ;;
   --debug) lldb -- "$binary" ;;
   --logs)
-    /usr/bin/open -n "$app"
+    launch_workspace_app
     /usr/bin/log stream --info --style compact --predicate "process == \"$app_name\""
     ;;
   --telemetry)
-    /usr/bin/open -n "$app"
+    launch_workspace_app
     /usr/bin/log stream --info --style compact --predicate "subsystem == \"$bundle_id\""
-    ;;
-  --verify)
-    /usr/bin/open -n "$app"
-    for _ in {1..15}; do
-      if pgrep -x "$app_name" >/dev/null; then exit 0; fi
-      sleep 1
-    done
-    echo "$app_name did not launch" >&2
-    exit 1
     ;;
   *) echo "usage: $0 [run|--build|--debug|--logs|--telemetry|--verify]" >&2; exit 2 ;;
 esac

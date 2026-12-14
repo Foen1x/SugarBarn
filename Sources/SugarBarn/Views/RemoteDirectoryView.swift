@@ -53,10 +53,6 @@ struct RemoteDirectoryView: View {
                 ContentUnavailableView("映射已移除", systemImage: "network.slash")
             } else if rows.isEmpty && !loading, message == nil {
                 ContentUnavailableView(status.online ? "目录没有可显示的项目" : "远程目录未连接", systemImage: "folder")
-                    .contextMenu {
-                        let (object, commands) = remoteMenu([])
-                        ConfiguredMenuActions(browser: browser, object: object, defaults: commands)
-                    }
                     .focusable()
                     .modifier(KeyboardContextMenu {
                         let (object, commands) = remoteMenu([])
@@ -101,7 +97,7 @@ struct RemoteDirectoryView: View {
                         else if first.attributes.regularFile { browser.previewRemote(first, from: location) }
                     }
                 }
-                .modifier(KeyboardContextMenu {
+                .modifier(KeyboardContextMenu(handlesMouse: false) {
                     browser.activate(pane)
                     let (object, defaults) = remoteMenu(pane.remoteSelection)
                     return browser.configuredMenu(object, defaults: defaults)

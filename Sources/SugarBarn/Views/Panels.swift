@@ -38,9 +38,6 @@ struct StackPanel: View {
                         if let reason = item.reason { Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(reason) }
                         Button("从暂存区移除", systemImage: "minus.circle") { browser.operations.removeFromStack(item.id) }.labelStyle(.iconOnly)
                     }
-                    .contextMenu {
-                        ConfiguredMenuActions(browser: browser, object: .stack, defaults: browser.stackMenu(item))
-                    }
                     .modifier(KeyboardContextMenu { browser.configuredMenu(.stack, defaults: browser.stackMenu(item)) })
                 }.listStyle(.plain)
             }

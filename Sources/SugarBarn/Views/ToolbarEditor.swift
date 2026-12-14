@@ -98,20 +98,29 @@ struct ToolbarEditor: View {
     }
 
     private var preview: some View {
-        let state = draft.fitted(to: width)
+        let state = draft.fitted(to: width, split: browser?.tab.split ?? false)
         let commands = browser?.toolbarCommands() ?? [:]
         return HStack(spacing: 4) {
             ForEach(state.visible) { item in
                 switch item.kind {
-                case .separator: Divider().frame(height: 24).frame(width: draft.width(of: item, compressed: state.compressed))
+                case .separator:
+                    Divider().opacity(0.5).frame(height: 24)
+                        .frame(width: draft.width(of: item, compressed: state.compressed))
                 case .flexibleSpace: Spacer(minLength: draft.width(of: item, compressed: state.compressed))
                 case .command:
                     let command = item.key.flatMap { commands[$0] }
                     let title = command?.title ?? label(item)
-                    ToolbarButtonLabel(title: toolbarButtonTitle(item.key, commandTitle: title),
-                                       icon: command?.icon ?? toolbarCommandIcon(item.key), width: draft.width(of: item))
-                        .opacity(command?.enabled == false ? 0.52 : 1)
-                        .help(title)
+                    let width = draft.width(of: item)
+                    HStack(spacing: 0) {
+                        ToolbarButtonLabel(title: toolbarButtonTitle(item.key, commandTitle: title),
+                                           icon: command?.icon ?? toolbarCommandIcon(item.key),
+                                           width: item.key == "folder" ? width - ToolbarLayout.newMenuWidth : width)
+                            .opacity(command?.enabled == false ? 0.52 : 1)
+                            .help(title)
+                        if item.key == "folder" {
+                            ToolbarButtonLabel(title: "选项", icon: "chevron.down", width: ToolbarLayout.newMenuWidth)
+                        }
+                    }
                 }
             }
             if !state.overflow.isEmpty {
@@ -125,7 +134,7 @@ struct ToolbarEditor: View {
                 .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
             }
             Spacer(minLength: 1)
-            ToolbarButtonLabel(title: "自定", icon: "slider.horizontal.3", width: 44)
+            ToolbarButtonLabel(title: "自定义", icon: "slider.horizontal.3", width: 44)
         }
         .frame(width: width, height: 46)
         .background(.bar, in: RoundedRectangle(cornerRadius: 5))

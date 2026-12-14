@@ -30,6 +30,9 @@ struct ToolbarLayout: Codable, Equatable {
     var items: [ToolbarItem]
     private(set) var version = 2
 
+    static let newMenuWidth: CGFloat = 28
+    private static let splitCommands: Set<String> = ["copyAcross", "moveAcross", "compare", "directorySync"]
+
     static let catalog = ["folder", "text", "copy", "cut", "paste", "rename", "preview", "collect", "compress", "extract",
                           "share", "trash", "undo", "copyAcross", "moveAcross", "compare", "directorySync", "split", "dualBrowse", "directoryTree", "list", "icons", "columns",
                           "sort.name", "sort.type", "sort.size", "sort.modified", "sort.location", "hidden", "inspector", "stack", "pairRemote",
@@ -37,16 +40,15 @@ struct ToolbarLayout: Codable, Equatable {
 
     static let productDefault: ToolbarLayout = {
         let groups = [
-            ["folder"],
-            ["copy", "cut", "paste", "rename", "trash", "undo"],
-            ["dualBrowse", "directoryTree", "list", "icons", "columns", "split", "preview", "inspector", "refresh", "hidden"],
-            ["copyAcross", "moveAcross", "compare"],
-            ["collect", "stack", "tasks", "terminal", "currentPath", "pin"],
-            ["compress", "extract", "systemTerminal", "share", "text"],
-            ["sort.name", "sort.type", "sort.size", "sort.modified"]
-        ]
-        let items = groups.map { $0.map(ToolbarItem.init) }
-            .joined(separator: [ToolbarItem(kind: .separator)])
+            ["dualBrowse", "directoryTree", "list", "icons", "columns"],
+            ["split"],
+            ["refresh", "folder"],
+            ["cut", "copy", "paste", "undo"],
+            ["copyAcross", "moveAcross", "compare", "directorySync"],
+            ["collect", "share", "preview", "inspector", "hidden"],
+            ["tasks", "terminal"]
+        ].map { $0.map(ToolbarItem.init) }
+        let items = groups.joined(separator: [ToolbarItem(kind: .separator)])
         return ToolbarLayout(items: Array(items))
     }()
 
@@ -61,8 +63,8 @@ struct ToolbarLayout: Codable, Equatable {
         }
     }
 
-    func fitted(to width: CGFloat) -> (visible: [ToolbarItem], overflow: [ToolbarItem], compressed: Bool) {
-        let items = trimmed(items)
+    func fitted(to width: CGFloat, split: Bool) -> (visible: [ToolbarItem], overflow: [ToolbarItem], compressed: Bool) {
+        let items = trimmed(split ? items : items.filter { !Self.splitCommands.contains($0.key ?? "") })
         let available = max(0, width - 55)
         func cost(_ items: [ToolbarItem], compressed: Bool) -> CGFloat {
             items.reduce(CGFloat.zero) { $0 + self.width(of: $1, compressed: compressed) + 4 }
@@ -216,7 +218,8 @@ func toolbarButtonTitle(_ key: String?, commandTitle: String) -> String {
     case "icons": "图标"
     case "columns": "分栏"
     case "inspector": "信息"
-    case "collect": "暂存文件"
+    case "collect": "暂存"
+    case "compress": commandTitle
     case "stack": "暂存区"
     case "copyAcross", "moveAcross": commandTitle.components(separatedBy: " · ").first ?? commandTitle
     case "tasks": "任务"

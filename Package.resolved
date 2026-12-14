@@ -1,5 +1,5 @@
 {
-  "originHash" : "1d6763daebf5fc4a43fd3a329c371967c84b7c37b4f7fe97c0bcedef145a67b7",
+  "originHash" : "cb0e6b8b9e57b330bb92b03b34248c8bfff022e72ded2d69b7421c980055cd18",
   "pins" : [
     {
       "identity" : "swift-argument-parser",
@@ -17,6 +17,15 @@
       "state" : {
         "revision" : "7691f85b222a67a66b58499e1b2647443cf0dda7",
         "version" : "1.18.0"
+      }
+    },
+    {
+      "identity" : "tomlkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/LebJe/TOMLKit.git",
+      "state" : {
+        "revision" : "ec6198d37d495efc6acd4dffbd262cdca7ff9b3f",
+        "version" : "0.6.0"
       }
     }
   ],

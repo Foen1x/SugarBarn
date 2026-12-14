@@ -54,6 +54,38 @@ enum AppNetworkProxy {
         if previous != draft || !enteredPassword.isEmpty { RemoteSessions.shared.proxyChanged() }
     }
 
+    struct PreparedImport {
+        fileprivate let data: Data
+        let notice: String?
+        let changesSettings: Bool
+    }
+
+    static func prepareImport(_ settings: NetworkProxySettings, replacing previous: NetworkProxySettings,
+                              passwordLookup: (NetworkProxySettings) throws -> String? = password(for:)) throws -> PreparedImport? {
+        guard settings != previous else { return nil }
+        var restored = settings
+        var notice: String?
+        guard (1...65535).contains(settings.port) else { throw FileProblem("请输入有效的代理端口 · 1 到 65535。") }
+        if settings.enabled {
+            _ = try NetworkProxySettings.endpoint(host: settings.host, port: settings.port)
+            let secret = try settings.username.isEmpty ? nil : passwordLookup(settings)
+            if !settings.username.isEmpty, secret?.isEmpty != false {
+                restored.enabled = false
+                notice = "已恢复代理地址和账号。请填写代理密码后启用代理。"
+            } else {
+                _ = try settings.configuration(password: secret)
+            }
+        }
+        return PreparedImport(data: try JSONEncoder().encode(restored), notice: notice, changesSettings: restored != previous)
+    }
+
+    @MainActor
+    static func applyImport(_ imported: PreparedImport) {
+        let previous = settings
+        UserDefaults.standard.set(imported.data, forKey: key)
+        if settings != previous { RemoteSessions.shared.proxyChanged() }
+    }
+
     static func sshRoute(helper: URL, broker: SSHAskPassBroker) throws -> SSHProxyRoute? {
         let settings = settings
         guard settings.enabled else { return nil }

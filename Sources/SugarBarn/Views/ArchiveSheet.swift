@@ -28,7 +28,7 @@ extension Browser {
         } else {
             reason = entries.isEmpty ? "请先选择项目" : nil
         }
-        return FileCommand(title: extracting ? "解压至…" : "创建归档…",
+        return FileCommand(title: menuCommandName(extracting ? "extract" : "compress"),
                            icon: extracting ? "folder.badge.plus" : "archivebox", key: extracting ? "extract" : "compress", reason: reason) {
             guard let first = entries.first else { return }
             let target = pane.directory ?? first.url.deletingLastPathComponent()

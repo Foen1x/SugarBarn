@@ -494,6 +494,7 @@ final class Browser {
                     return try FileOperations.rename(entry.url, name: name)
                 }) {
                     operations.recordUndo(undo, title: "撤销重命名")
+                    if undo.identity.directory { library.followMovedQuickAccessFolders([(entry.url, undo.current)]) }
                     pane.select(undo.current)
                     operations.notice = OperationNotice(title: "已重命名为 \(undo.current.lastPathComponent)", location: undo.current)
                     operations.revision += 1

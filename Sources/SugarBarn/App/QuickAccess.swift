@@ -78,7 +78,47 @@ extension Library {
 
     func removeQuickAccessFolder(_ pin: LocationReference) {
         pins.removeAll { $0.id == pin.id }
-        settings.quickAccessOrder?.removeAll { $0 == pin.id }
+        var updated = settings
+        updated.quickAccessOrder?.removeAll { $0 == pin.id }
+        updated.sidebarItemIcons?.removeValue(forKey: SidebarIconItem.quickAccessID(pin.id))
+        if updated.sidebarItemIcons?.isEmpty == true { updated.sidebarItemIcons = nil }
+        settings = updated
+    }
+
+    func followMovedQuickAccessFolders(_ moves: [(from: URL, to: URL)]) {
+        guard !pins.isEmpty, !moves.isEmpty else { return }
+        let paths = moves.map { move in
+            let parent = move.from.deletingLastPathComponent().resolvingSymlinksInPath()
+            return (from: parent.pathComponents + [move.from.lastPathComponent], to: move.to.resolvingSymlinksInPath())
+        }
+        var replacements: [String: LocationReference] = [:]
+        for pin in pins {
+            let components = pin.url.pathComponents
+            guard let move = paths.filter({ components.starts(with: $0.from) }).max(by: { $0.from.count < $1.from.count }) else { continue }
+            let updated = components.dropFirst(move.from.count).reduce(move.to) { url, component in
+                url.appendingPathComponent(component, isDirectory: true)
+            }
+            if updated.path != pin.id { replacements[pin.id] = LocationReference(updated) }
+        }
+        guard !replacements.isEmpty else { return }
+
+        var updated = settings
+        var icons = settings.sidebarItemIcons ?? [:]
+        let movedIcons = pins.compactMap { pin -> (String, [String: String])? in
+            guard let destination = replacements[pin.id],
+                  let themes = icons.removeValue(forKey: SidebarIconItem.quickAccessID(pin.id)) else { return nil }
+            return (SidebarIconItem.quickAccessID(destination.id), themes)
+        }
+        for (key, themes) in movedIcons { icons[key, default: [:]].merge(themes) { existing, _ in existing } }
+        updated.sidebarItemIcons = icons.isEmpty ? nil : icons
+        var ordered = Set<String>()
+        updated.quickAccessOrder = updated.quickAccessOrder?.compactMap { id in
+            let newID = replacements[id]?.id ?? id
+            return ordered.insert(newID).inserted ? newID : nil
+        }
+        var seen = Set<String>()
+        pins = pins.map { replacements[$0.id] ?? $0 }.filter { seen.insert($0.id).inserted }
+        settings = updated
     }
 
     func moveQuickAccess(_ id: String, beside target: String?, after: Bool) {

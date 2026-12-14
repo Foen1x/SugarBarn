@@ -15,6 +15,16 @@ struct FileCommand {
     let perform: () -> Void
 
     var enabled: Bool { reason == nil }
+    var menuImage: NSImage {
+        var symbol = icon
+        switch icon {
+        case "document.on.document": symbol = "doc.on.doc"
+        case "finder": symbol = "macwindow"
+        default: break
+        }
+        return NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ??
+            NSImage(systemSymbolName: "circle", accessibilityDescription: nil) ?? NSImage(size: NSSize(width: 16, height: 16))
+    }
     var menuTitle: String {
         let label = reason.map { "\(title)（\($0)）" } ?? title
         return hint.isEmpty ? label : "\(label)    \(hint)"
@@ -47,7 +57,7 @@ final class ActionMenuItem: NSMenuItem {
         super.init(title: command.menuTitle, action: #selector(call), keyEquivalent: "")
         target = self
         isEnabled = command.enabled
-        image = NSImage(systemSymbolName: command.icon, accessibilityDescription: nil)
+        image = command.menuImage
         state = command.selected ? .on : .off
         toolTip = [command.detail, command.reason].compactMap { $0 }.joined(separator: "\n")
     }
@@ -75,26 +85,51 @@ func commandMenu(_ commands: [FileCommand], more: [FileCommand] = [], last: [Fil
         }
     }
     append(commands)
-    if !more.isEmpty {
-        if !commands.isEmpty { menu.addItem(.separator()) }
-        let item = NSMenuItem(title: "更多", action: nil, keyEquivalent: "")
-        item.submenu = commandMenu(more, grouped: grouped)
-        menu.addItem(item)
-    }
     if !last.isEmpty {
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         append(last)
     }
+    if !more.isEmpty {
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let item = NSMenuItem(title: "更多", action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
+        item.submenu = commandMenu(more, grouped: grouped)
+        menu.addItem(item)
+    }
     return menu
 }
 
+func contextMenuOrigin(at anchor: NSPoint, size: NSSize, visibleFrame: NSRect) -> NSPoint {
+    let width = min(size.width, visibleFrame.width)
+    let height = min(size.height, visibleFrame.height)
+    let top = anchor.y - size.height >= visibleFrame.minY ? anchor.y : anchor.y + size.height
+    return NSPoint(x: min(max(anchor.x, visibleFrame.minX), visibleFrame.maxX - width),
+                   y: min(max(top, visibleFrame.minY + height), visibleFrame.maxY))
+}
+
+extension NSMenu {
+    @discardableResult
+    func popUpContextMenu(at point: NSPoint, in view: NSView) -> Bool {
+        guard let window = view.window else { return false }
+        let anchor = window.convertPoint(toScreen: view.convert(point, to: nil))
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor) }) ?? window.screen ?? NSScreen.main else {
+            return popUp(positioning: nil, at: point, in: view)
+        }
+        var origin = contextMenuOrigin(at: anchor, size: size, visibleFrame: screen.visibleFrame)
+        // AppKit positions the first row at the supplied point, with 5 points of padding above it.
+        origin.y -= 5
+        return popUp(positioning: nil, at: view.convert(window.convertPoint(fromScreen: origin), from: nil), in: view)
+    }
+}
+
 struct KeyboardContextMenu: ViewModifier {
+    var handlesMouse = true
     let menu: () -> NSMenu
-    @State private var anchor = NSView()
+    @State private var anchor = MenuTarget()
 
     func body(content: Content) -> some View {
         content
-            .background(MenuAnchor(view: anchor))
+            .overlay { MenuAnchor(view: anchor, mouseMenu: handlesMouse ? menu : nil).accessibilityHidden(true) }
             .onKeyPress { press in
                 guard anchor.window != nil else { return .ignored }
                 let key = ShortcutBinding(press: press)
@@ -110,7 +145,7 @@ struct KeyboardContextMenu: ViewModifier {
                     return perform(id, in: popup) ? .handled : .ignored
                 }
                 guard !popup.items.isEmpty else { return .ignored }
-                popup.popUp(positioning: nil, at: NSPoint(x: 4, y: anchor.bounds.maxY), in: anchor)
+                popup.popUpContextMenu(at: NSPoint(x: 4, y: anchor.bounds.maxY), in: anchor)
                 return .handled
             }
     }
@@ -124,9 +159,27 @@ struct KeyboardContextMenu: ViewModifier {
     }
 
     private struct MenuAnchor: NSViewRepresentable {
-        let view: NSView
-        func makeNSView(context: Context) -> NSView { view }
-        func updateNSView(_ nsView: NSView, context: Context) {}
+        let view: MenuTarget
+        let mouseMenu: (() -> NSMenu)?
+        func makeNSView(context: Context) -> MenuTarget { view }
+        func updateNSView(_ nsView: MenuTarget, context: Context) { nsView.makeMenu = mouseMenu }
+    }
+
+    private final class MenuTarget: NSView {
+        var makeMenu: (() -> NSMenu)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard makeMenu != nil, let event = NSApp.currentEvent,
+                  event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) else { return nil }
+            return super.hitTest(point)
+        }
+
+        override func rightMouseDown(with event: NSEvent) { showMenu(for: event) }
+        override func mouseDown(with event: NSEvent) { showMenu(for: event) }
+
+        private func showMenu(for event: NSEvent) {
+            makeMenu?().popUpContextMenu(at: convert(event.locationInWindow, from: nil), in: self)
+        }
     }
 }
 
@@ -216,7 +269,7 @@ extension Browser {
     func copyCommand(_ entries: [FileEntry], cut: Bool = false, showsSource: Bool = false) -> FileCommand {
         let name = cut ? "剪切" : "复制"
         return FileCommand(title: entries.isEmpty ? name : "\(name) \(entries.count) 项",
-                           icon: cut ? "scissors" : "document.on.document",
+                           icon: cut ? "scissors" : "doc.on.doc",
                            hint: cut ? settings.keys.cutHint : settings.keys.copyHint, key: cut ? "cut" : "copy",
                            reason: entries.isEmpty ? "请先选择项目" : cut ? writeIssue(entries) : nil) { [weak self] in
             guard let self, self.check(entries) else { return }
@@ -342,12 +395,13 @@ extension Browser {
     func contextCommands(pane: Pane, entries: [FileEntry]) -> (MenuObject, MenuParts) {
         if entries.isEmpty {
             let directory = pane.directory.map { FileReference($0, follow: true) }
-            let actions = [createCommand(pane.directory, folder: true), pasteCommand(pane.directory),
-                           terminalCommand(pane.directory)].map { $0.validating(directory.map { [$0] } ?? []) }
+            let references = directory.map { [$0] } ?? []
+            let actions = [createCommand(pane.directory, folder: true), pasteCommand(pane.directory)]
+                .map { $0.validating(references) }
             return (.background, MenuParts(
                 primary: actions + [FileCommand(title: "刷新", icon: "arrow.clockwise", key: "refresh") { pane.reload() }],
-                more: [createCommand(pane.directory, folder: false).validating(directory.map { [$0] } ?? []),
-                       hiddenCommand()] + sortCommands(pane) + groupCommands(pane)))
+                more: [createCommand(pane.directory, folder: false).validating(references),
+                       terminalCommand(pane.directory).validating(references), hiddenCommand()] + sortCommands(pane) + groupCommands(pane)))
         }
         let references = entries.map { FileReference($0.url) }
         func checked(_ commands: [FileCommand]) -> [FileCommand] { commands.map { $0.validating(references) } }
@@ -355,23 +409,23 @@ extension Browser {
         let path = FileCommand(title: entries.count == 1 ? "复制路径" : "复制完整路径", icon: "link", key: "path") {
             guard self.check(entries) else { return }; self.copyPaths(entries.map(\.url))
         }
-        let copy = copyCommand(entries)
-        let cut = copyCommand(entries, cut: true, showsSource: pane.showsSource)
+        let transfers = [copyCommand(entries), copyCommand(entries, cut: true, showsSource: pane.showsSource),
+                         transferCommand(.copy, pane: pane, entries: entries),
+                         transferCommand(.move, pane: pane, entries: entries), shareCommand(entries)]
         let trash = trashCommand(entries)
         let stack = stackCommand(entries)
         let preview = previewCommand(entries)
-        let across = transferCommand(.copy, pane: pane, entries: entries)
-        let move = transferCommand(.move, pane: pane, entries: entries)
+        let rename = renameCommand(entries, pane: pane)
+        let standard = [open, preview, path, stack, rename]
+        let archive = archiveCommand(entries, in: pane)
         if entries.count > 1 {
-            return (.selection, MenuParts(primary: checked([copy, stack, across, renameCommand(entries, pane: pane)]),
-                more: checked([open, preview, cut, path, move, archiveCommand(entries, in: pane), shareCommand(entries)]),
+            return (.selection, MenuParts(primary: checked(standard + transfers),
+                more: checked([archive]),
                 last: checked([trash])))
         }
         let entry = entries[0]
-        var more = [copy, cut, archiveCommand(entries, in: pane), shareCommand(entries)]
-        let extract = archiveCommand(entries, in: pane, extracting: true)
-        if extract.enabled { more.insert(extract, at: 0) }
-        more += [
+        var more = [
+            archive,
             FileCommand(title: "获取信息", icon: "info.circle", key: "info") { if self.check([entry]) { self.info = entry } },
             FileCommand(title: "在访达中显示", icon: "finder", key: "reveal") {
                 if self.check([entry]) { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
@@ -379,11 +433,12 @@ extension Browser {
         ]
         if entry.browsable {
             let directory = directoryCommands(entry.url, at: pane)
-            let first = pane.showsSource ? [open, locateCommand(entry), path, stack] : directory
-            let additional = pane.showsSource ? Array(directory.dropFirst()) + [systemTerminalCommand(entry.url)]
-                : [stack, systemTerminalCommand(entry.url)]
-            return (pane.showsSource ? .searchResult : .directory, MenuParts(primary: checked(first),
-                more: checked([pasteCommand(entry.url)] + (pane.showsSource ? [] : [path]) + more + additional + [renameCommand(entries, pane: pane), across, move]),
+            let first = (pane.showsSource ? [open, locateCommand(entry)] : directory) + [path, stack]
+            let additional = (pane.showsSource ? Array(directory.dropFirst()) : []) +
+                [terminalCommand(entry.url), systemTerminalCommand(entry.url)]
+            return (pane.showsSource ? .searchResult : .directory, MenuParts(primary: checked(first + transfers),
+                more: checked([pasteCommand(entry.url)] + more + additional +
+                    [pinDirectoryCommand(entry.url), rename]),
                 last: checked([trash])))
         }
         more.append(FileCommand(title: "标签与属性", icon: "tag", key: "inspector") {
@@ -391,11 +446,12 @@ extension Browser {
         })
         more.insert(.init(title: "选择打开方式…", icon: "app.dashed", key: "openWith") { self.openWith(entry) }, at: 0)
         more.append(.init(title: "加入收藏", icon: "star", key: "favorite") { if self.check([entry]) { self.library.favorite(entry.url) } })
-        let first = pane.showsSource
-            ? [open, locateCommand(entry), path, stack]
-            : [open, preview, path, stack, renameCommand(entries, pane: pane)]
-        if pane.showsSource { more += [preview, renameCommand(entries, pane: pane)] }
-        return (pane.showsSource ? .searchResult : .file, MenuParts(primary: checked(first), more: checked(more + [across, move]), last: checked([trash])))
+        var first = pane.showsSource ? [open, locateCommand(entry), path, stack] : standard
+        let extract = archiveCommand(entries, in: pane, extracting: true)
+        if extract.enabled { first.append(extract) }
+        if pane.showsSource { more += [preview, rename] }
+        return (pane.showsSource ? .searchResult : .file,
+                MenuParts(primary: checked(first + transfers), more: checked(more), last: checked([trash])))
     }
 
     private func locateCommand(_ entry: FileEntry) -> FileCommand {
@@ -453,25 +509,31 @@ extension Browser {
                 self.activate(pane)
                 if !self.tab.split { self.toggleSplit() }
                 if let other = self.other { self.navigate(LocationReference(url), in: other, focusFiles: false) }
-            },
-            terminalCommand(url),
-            .init(title: "固定到快速访问", icon: "pin", key: "pin", reason: library.pins.contains(where: { $0.id == url.path }) ? "已固定" : nil) {
-                self.library.pin(url)
             }
         ]
+    }
+
+    private func pinDirectoryCommand(_ url: URL) -> FileCommand {
+        .init(title: "固定到快速访问", icon: "pin", key: "pin", reason: library.pins.contains(where: { $0.id == url.path }) ? "已固定" : nil) {
+            self.library.pin(url)
+        }
     }
 
     func directoryNodeCommands(_ url: URL, in pane: Pane) -> MenuParts {
         let reference = FileReference(url, follow: true)
         let entries = (try? FileEntry(url)).map { [$0] } ?? []
+        let path = FileCommand(title: "复制路径", icon: "link", key: "path") { self.copyPaths([url]) }
         let details: [FileCommand] = [
             pasteCommand(url),
-            .init(title: "复制路径", icon: "link", key: "path") { self.copyPaths([url]) },
+            pinDirectoryCommand(url),
+            terminalCommand(url),
             archiveCommand(entries, in: pane),
             .init(title: "获取信息", icon: "info.circle", key: "info") { self.info = try? FileEntry(url) },
             systemTerminalCommand(url)
         ]
-        return MenuParts(primary: directoryCommands(url, at: pane).map { $0.validating([reference]) },
+        let commands = directoryCommands(url, at: pane) + [path, stackCommand(entries), copyCommand(entries),
+            copyCommand(entries, cut: true, showsSource: pane.showsSource), shareCommand(entries)]
+        return MenuParts(primary: commands.map { $0.validating([reference]) },
                          more: details.map { $0.validating([reference]) })
     }
 

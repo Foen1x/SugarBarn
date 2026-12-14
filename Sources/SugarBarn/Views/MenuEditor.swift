@@ -55,18 +55,18 @@ struct MenuEditor: View {
                             let placements = previewPlacements
                             let first = placements.filter { $0.section == .primary && $0.id != "trash" && shouldPreview($0) }
                             previewGroup(first)
-                            let more = placements.filter { $0.section == .more && shouldPreview($0) }
-                            if !more.isEmpty {
-                                Divider()
-                                Text("更多").font(.headline)
-                                previewGroup(more).padding(.leading, 8)
-                            }
                             if let trash = placements.first(where: { $0.id == "trash" && $0.section == .primary && shouldPreview($0) }) {
                                 Divider()
                                 previewRow(trash)
                             }
+                            let more = placements.filter { $0.section == .more && shouldPreview($0) }
                             Divider()
-                            Text("自定此菜单…")
+                            Text("更多").font(.headline)
+                            VStack(alignment: .leading, spacing: 6) {
+                                previewGroup(more)
+                                Text("自定义此菜单…")
+                            }
+                            .padding(.leading, 8)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -98,6 +98,7 @@ struct MenuEditor: View {
             })) {
                 ForEach(MenuSection.allCases) { Text($0.rawValue).tag($0) }
             }.labelsHidden().fixedSize()
+                .disabled(object.fixedSection(for: placement.id) != nil)
             Button("上移 \(label(placement.id))", systemImage: "arrow.up") { move(placement, by: -1) }
                 .labelStyle(.iconOnly).disabled(neighbor(placement, -1) == nil)
             Button("下移 \(label(placement.id))", systemImage: "arrow.down") { move(placement, by: 1) }
@@ -111,7 +112,12 @@ struct MenuEditor: View {
         let reason = restriction(placement.id) ?? (preview == .current ? command?.reason : nil)
         return VStack(alignment: .leading, spacing: 1) {
             HStack {
-                Text(preview == .multi && placement.id == "copy" ? "复制 3 项" : label(placement.id))
+                let title = preview == .multi && ["copy", "cut"].contains(placement.id) ? "\(menuCommandName(placement.id)) 3 项" : label(placement.id)
+                if let icon = (preview == .multi ? MenuObject.selection : object).primaryFileActionIcon(placement.id) {
+                    Label(title, systemImage: icon)
+                } else {
+                    Text(title)
+                }
                 Spacer(minLength: 1)
                 if let hint = command?.hint, !hint.isEmpty { Text(hint).font(.caption.monospaced()) }
             }
@@ -203,7 +209,7 @@ func menuCommandName(_ id: String) -> String {
     let names: [String: String] = [
         "open": "打开", "preview": "快速查看", "path": "复制路径", "collect": "加入暂存区", "rename": "重命名",
         "openWith": "选择打开方式…", "copy": "复制", "cut": "剪切", "share": "共享…", "inspector": "检查器",
-        "info": "获取信息", "reveal": "在访达中显示", "favorite": "加入收藏", "compress": "创建归档…", "extract": "解压至…",
+        "info": "获取信息", "reveal": "在访达中显示", "favorite": "加入收藏", "compress": "压缩…", "extract": "解压至…",
         "copyAcross": "复制到另一侧", "moveAcross": "移动到另一侧", "trash": "移入废纸篓", "newTab": "在新标签打开",
         "otherPane": "在另一窗格打开", "terminal": "在此处打开终端", "pin": "固定到快速访问", "paste": "粘贴到目录",
         "systemTerminal": "在系统终端中打开", "folder": "新建文件夹", "refresh": "刷新", "text": "新建空白文本文件",

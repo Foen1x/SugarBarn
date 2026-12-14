@@ -45,6 +45,37 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertEqual(pane.rows.map(\.name), ["B-folder", "C-folder", "Y-folder", "A.txt", "Z.txt", "A.txt", "Z.txt"])
         pane.setTreeExpanded(entry, expanded: false)
         XCTAssertEqual(pane.rows.map(\.name), ["B-folder", "C-folder", "A.txt", "Z.txt"])
+        pane.setTreeExpanded(entry, expanded: true)
+        XCTAssertEqual(pane.rows.map(\.name), ["B-folder", "C-folder", "Y-folder", "A.txt", "Z.txt", "A.txt", "Z.txt"])
+    }
+
+    @MainActor
+    func testClosedTreeBranchInvalidatesCachedChildrenAfterDirectoryChanges() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let visible = root.appendingPathComponent("Folder", isDirectory: true)
+        let hidden = root.appendingPathComponent(".hidden", isDirectory: true)
+        let package = root.appendingPathComponent("Package.app", isDirectory: true)
+        for url in [visible, hidden, package] { try manager.createDirectory(at: url, withIntermediateDirectories: false) }
+        try Data().write(to: root.appendingPathComponent("File.txt"))
+
+        let outline = DirectoryOutline(reader: DirectoryTreeOrder().reader)
+        outline.setExpanded(root, expanded: true, showHidden: false)
+        for _ in 0..<100 where outline.isLoading(root.path) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(outline.children(of: root.path).map(\.name), ["Folder"])
+
+        outline.setExpanded(root, expanded: false, showHidden: false)
+        try manager.moveItem(at: visible, to: root.appendingPathComponent("Renamed", isDirectory: true))
+        for _ in 0..<150 where !outline.children(of: root.path).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(outline.children(of: root.path).isEmpty)
+        outline.setExpanded(root, expanded: true, showHidden: false)
+        for _ in 0..<100 where outline.isLoading(root.path) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(outline.children(of: root.path).map(\.name), ["Renamed"])
+        outline.refresh(showHidden: true)
+        for _ in 0..<100 where outline.isLoading(root.path) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(Set(outline.children(of: root.path).map(\.name)), [".hidden", "Renamed"])
     }
 
     @MainActor
@@ -427,5 +458,35 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertTrue(library.settings.quickAccessOrder?.contains(pin.id) == true)
         library.removeQuickAccessFolder(pin)
         XCTAssertFalse(library.settings.quickAccessOrder?.contains(pin.id) == true)
+    }
+
+    @MainActor
+    func testPinnedFolderKeepsThemeIconsWhenItsParentMoves() throws {
+        let library = Library.shared
+        let original = library.settings
+        let pins = library.pins
+        defer { library.settings = original; library.pins = pins }
+        let root = try FileOperations.create(in: FileManager.default.temporaryDirectory, name: UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try FileOperations.create(in: root, name: "source", isDirectory: true)
+        let folder = try FileOperations.create(in: source, name: "pinned", isDirectory: true).resolvingSymlinksInPath()
+        library.addQuickAccessFolder(folder, beside: "recentFiles", after: true)
+        let oldID = SidebarIconItem.quickAccessID(folder.path)
+        library.settings.setSidebarIcon("folder", for: oldID, theme: .vscodeIcons)
+        library.settings.setSidebarIcon("file", for: oldID, theme: .catppuccin)
+
+        let destination = root.appendingPathComponent("moved", isDirectory: true)
+        try FileManager.default.moveItem(at: source, to: destination)
+        library.followMovedQuickAccessFolders([(source, destination)])
+
+        let moved = destination.appendingPathComponent("pinned", isDirectory: true).resolvingSymlinksInPath()
+        let pin = try XCTUnwrap(library.pins.first { $0.id == moved.path })
+        let movedID = SidebarIconItem.quickAccessID(pin.id)
+        XCTAssertNil(library.settings.sidebarItemIcons?[oldID])
+        XCTAssertEqual(library.settings.sidebarIcon(for: movedID, theme: .vscodeIcons), "folder")
+        XCTAssertEqual(library.settings.sidebarIcon(for: movedID, theme: .catppuccin), "file")
+        XCTAssertTrue(library.settings.quickAccessOrder?.contains(pin.id) == true)
+        library.removeQuickAccessFolder(pin)
+        XCTAssertNil(library.settings.sidebarItemIcons?[movedID])
     }
 }

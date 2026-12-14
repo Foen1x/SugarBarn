@@ -47,6 +47,9 @@ struct DisplayPreferences: View {
             Section("文件图标主题") {
                 FileIconThemePreferences()
             }
+            Section("侧栏图标") {
+                SidebarIconPreferences()
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(theme == .standard ? .automatic : .hidden)

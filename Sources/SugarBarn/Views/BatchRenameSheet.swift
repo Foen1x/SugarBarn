@@ -106,6 +106,8 @@ struct BatchRenameSheet: View {
                 let outcome = try await FileWorker.run { BatchRename.apply(rows) }
                 if !outcome.undoRecords.isEmpty {
                     browser.operations.undoAction = UndoAction(title: "撤销批量重命名", records: outcome.undoRecords)
+                    let movedFolders = outcome.undoRecords.filter(\.identity.directory).map { ($0.original, $0.current) }
+                    browser.library.followMovedQuickAccessFolders(movedFolders)
                     pane.select(paths: outcome.resultingPaths(for: rows.map(\.source)))
                     browser.operations.notice = OperationNotice(title: "已重命名 \(outcome.undoRecords.count) 项")
                     browser.operations.revision += 1

@@ -106,7 +106,7 @@ enum IconCache {
             return image
         }
         let systemType = directory ? UTType.folder : type ?? .data
-        return cached("type:" + systemType.identifier) { NSWorkspace.shared.icon(for: systemType) }
+        return systemIcon(for: systemType)
     }
 
     static func navigationFolder(path: String, aliases: [String], theme: FileIconTheme, light: Bool) -> NSImage? {
@@ -120,7 +120,7 @@ enum IconCache {
     static func genericFolder(theme: FileIconTheme, light: Bool) -> NSImage {
         if let asset = associations(for: theme, light: light)?.folder,
            let image = themeImage(asset, theme: theme) { return image }
-        return cached("type:" + UTType.folder.identifier) { NSWorkspace.shared.icon(for: .folder) }
+        return systemIcon(for: .folder)
     }
 
     static func associations(for theme: FileIconTheme, light: Bool) -> FileIconAssociations? {
@@ -142,7 +142,11 @@ enum IconCache {
         images.removeAllObjects()
     }
 
-    private static func themeImage(_ asset: String, theme: FileIconTheme) -> NSImage? {
+    static func systemIcon(for type: UTType) -> NSImage {
+        cached("type:" + type.identifier) { NSWorkspace.shared.icon(for: type) }
+    }
+
+    static func themeImage(_ asset: String, theme: FileIconTheme) -> NSImage? {
         guard FileIconThemePackage.validAsset(asset) else { return nil }
         let key = "\(theme.rawValue):\(asset)" as NSString
         if let image = images.object(forKey: key) { return image }

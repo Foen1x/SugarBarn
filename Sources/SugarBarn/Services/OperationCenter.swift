@@ -436,7 +436,12 @@ final class OperationCenter {
                         job.items[index].state = .completed
                         job.items[index].destination = result.destination
                         job.items[index].message = result.warning
-                        if let record = result.undo { addedUndo.append(record) }
+                        if let record = result.undo {
+                            addedUndo.append(record)
+                            if job.kind == .move, record.identity.directory {
+                                Library.shared.followMovedQuickAccessFolders([(source, result.destination)])
+                            }
+                        }
                         if let stackID = item.stackID, result.warning == nil { removeFromStack(stackID) }
                         attemptCompleted += 1
                         revision += 1
@@ -612,7 +617,9 @@ final class OperationCenter {
             for record in action.records.reversed() {
                 do {
                     let alternate = try restoreLocation(record)
-                    _ = try await FileWorker.run { try FileOperations.restore(record, alternate: alternate) }
+                    let current = record.currentVolume.resolve(record.current) ?? record.current
+                    let restored = try await FileWorker.run { try FileOperations.restore(record, alternate: alternate) }
+                    if record.identity.directory { Library.shared.followMovedQuickAccessFolders([(current, restored)]) }
                     revision += 1
                 } catch is CancellationError {
                     remaining.append(record)

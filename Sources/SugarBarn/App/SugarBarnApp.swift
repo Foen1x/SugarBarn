@@ -281,8 +281,15 @@ struct PreferencesView: View {
             general.tabItem { Label("通用", systemImage: "gearshape") }.tag(PreferencesSection.general)
             DisplayPreferences().tabItem { Label("外观", systemImage: "display") }.tag(PreferencesSection.display)
             ShortcutPreferences().tabItem { Label("快捷键", systemImage: "keyboard") }.tag(PreferencesSection.shortcuts)
-            RemotePreferences().tabItem { Label("远程位置", systemImage: "network") }.tag(PreferencesSection.remote)
-            NetworkProxyPreferences().tabItem { Label("代理", systemImage: "globe") }.tag(PreferencesSection.proxy)
+            VStack(spacing: 0) {
+                RemotePreferences().id(library.importedRemoteRevision)
+            }
+            .tabItem { Label("远程位置", systemImage: "network") }.tag(PreferencesSection.remote)
+
+            VStack(spacing: 0) {
+                NetworkProxyPreferences().id(library.importedProxyRevision)
+            }
+            .tabItem { Label("代理", systemImage: "globe") }.tag(PreferencesSection.proxy)
         }.frame(width: 740, height: 620)
     }
 
@@ -354,10 +361,7 @@ struct PreferencesView: View {
                 PreferencesSeparator()
                 Toggle("在本机保存剪贴板历史", isOn: Binding(
                     get: { library.settings.clipboardHistoryEnabled },
-                    set: {
-                        library.settings.recordsClipboardHistory = $0
-                        FileClipboard.shared.monitorForeground(NSApp.isActive)
-                    }
+                    set: { library.settings.recordsClipboardHistory = $0 }
                 ))
                 PreferencesSeparator()
                 Toggle("拖动时显示最近访问的文件夹", isOn: Binding(
@@ -406,6 +410,7 @@ struct PreferencesView: View {
                 .toggleStyle(.checkbox)
             }
             Section("开发者工具") { ExternalDiffToolPicker() }
+            ConfigurationBackupPreferences(library: library)
         }
         .sheet(isPresented: $editingToolbar) { ToolbarEditor(browser: nil) }
         .sheet(isPresented: $editingMenu) { MenuEditor(workspaceID: nil, request: nil) }
@@ -462,17 +467,17 @@ struct PreferencesSeparator: View {
 }
 
 private struct LoginLaunchToggle: View {
+    @Bindable private var library = Library.shared
     @State private var status = SMAppService.mainApp.status
     @State private var issue: String?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             Toggle("登录时打开 SugarBarn", isOn: Binding(get: {
-                status == .enabled || status == .requiresApproval
+                LoginItem.requested(status)
             }, set: { enabled in
                 do {
-                    if enabled { try SMAppService.mainApp.register() }
-                    else { try SMAppService.mainApp.unregister() }
+                    try LoginItem.setRequested(enabled)
                     issue = nil
                 } catch { issue = error.localizedDescription }
                 status = SMAppService.mainApp.status
@@ -483,6 +488,10 @@ private struct LoginLaunchToggle: View {
             if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
         }
         .onAppear { status = SMAppService.mainApp.status }
+        .onChange(of: library.importedLoginItemRevision) {
+            status = SMAppService.mainApp.status
+            issue = nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             status = SMAppService.mainApp.status
         }

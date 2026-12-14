@@ -22,11 +22,12 @@ struct Sidebar: View {
     @FocusState private var navigationFocused: Bool
     @Environment(\.openSettings) private var openSettings
     @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let _ = browser.library.volumeRevision
         ScrollView {
-            VStack(alignment: .leading, spacing: 3) {
+            LazyVStack(alignment: .leading, spacing: 3) {
                 ForEach(browser.settings.orderedSidebarSections.filter(browser.settings.showsSidebar), id: \.self) { section in
                     panel(section)
                 }
@@ -34,6 +35,7 @@ struct Sidebar: View {
             .padding(10)
         }
         .focusable().focused($navigationFocused)
+        .focusEffectDisabled(navigationFocused)
         .focusSection()
         .background(theme.sidebarBackground)
         .accessibilityLabel("文件导航")
@@ -66,7 +68,6 @@ struct Sidebar: View {
                     .padding(.top, 9)
             }
             .contentShape(Rectangle())
-            .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.quickAccessControls) }
             .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.quickAccessControls) })
             .onDrop(of: [QuickAccessDrag.type, .fileURL], isTargeted: nil) { providers in
                 dropQuickAccess(providers, beside: nil, after: true)
@@ -94,23 +95,21 @@ struct Sidebar: View {
         .onDrop(of: [QuickAccessDrag.type, .fileURL], isTargeted: nil) { providers, point in
             dropQuickAccess(providers, beside: item.id, after: point.y >= 13)
         }
-        .contextMenu {
-            ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.quickAccessMenu(item))
-        }
         .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.quickAccessMenu(item)) })
     }
 
     @ViewBuilder private func quickAccessLabel(_ item: QuickAccessItem) -> some View {
         switch item.destination {
         case .recentFiles:
-            row(item.name, icon: item.icon, selected: browser.pane.isRecentFiles) {
+            row(item.name, icon: item.icon, selected: browser.pane.isRecentFiles, iconID: SidebarIconItem.quickAccessID(item.id)) {
                 browser.showRecentFiles()
             }.help("从 Spotlight 读取最近使用的文件")
         case .pin(let pin):
-            locationRow(pin, icon: item.icon, personalized: false)
+            locationRow(pin, icon: item.icon, personalized: false, iconID: SidebarIconItem.quickAccessID(item.id))
         case .standardDirectory(let url):
             row(item.name, icon: item.icon, selected: browser.pane.directory?.path == url.path,
-                folderIcon: NavigationFolderIcon(url: url, fileTheme: browser.selectedFileIconTheme, symbol: item.icon)) {
+                folderIcon: NavigationFolderIcon(url: url, fileTheme: browser.selectedFileIconTheme, symbol: item.icon),
+                iconID: SidebarIconItem.quickAccessID(item.id)) {
                 browser.go(url, startsBrowseRoot: true)
             }
             .help(url.path)
@@ -162,21 +161,29 @@ struct Sidebar: View {
         section(SidebarSection.smartFolders.title)
         ForEach(browser.library.smartFolders) { folder in
             row(folder.name, icon: "folder.badge.gearshape", selected: browser.pane.smartFolderID == folder.id,
-                detail: folder.root.availableURL == nil ? "离线 · \(folder.root.name)" : nil) {
+                detail: folder.root.availableURL == nil ? "离线 · \(folder.root.name)" : nil,
+                iconID: folder.sidebarIconItem.id) {
                 browser.openSmartFolder(folder)
             }
             .help(folder.root.url.path)
-            .contextMenu {
-                Button("编辑搜索条件…") { browser.editAdvancedSearch(folder) }
-                Button("移除智能文件夹") { browser.library.smartFolders.removeAll { $0.id == folder.id } }
-            }
+            .modifier(KeyboardContextMenu {
+                commandMenu([
+                    FileCommand(title: "编辑搜索条件…", icon: "pencil") { browser.editAdvancedSearch(folder) },
+                    FileCommand(title: "移除智能文件夹", icon: "minus.circle") {
+                        browser.library.smartFolders.removeAll { $0.id == folder.id }
+                    }
+                ])
+            })
         }
     }
 
     @ViewBuilder
     private var directoryTree: some View {
-        section(SidebarSection.directoryTree.title)
-        DirectoryTree(browser: browser)
+        Section {
+            DirectoryTree(browser: browser)
+        } header: {
+            section(SidebarSection.directoryTree.title)
+        }
     }
 
     @ViewBuilder
@@ -184,7 +191,6 @@ struct Sidebar: View {
         section(SidebarSection.locations.title)
         ForEach(browser.library.knownVolumes) { volume in
             locationRow(volume, title: volume.volume?.name ?? volume.name, icon: "externaldrive")
-                .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.volumeMenu(volume)) }
                 .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.volumeMenu(volume)) })
         }
     }
@@ -203,11 +209,11 @@ struct Sidebar: View {
             let mountStatus = mounts.status[mapping.id] == nil ? nil : mounts.displayStatus(for: mapping).label
             let connection = mounts.releasing.contains(mapping.id) ? "正在断开或推出" : mapping.enabled ? state.label : "已停用"
             let detail = [connection, mapping.readOnly ? "只读" : nil, mountStatus].compactMap { $0 }.joined(separator: " · ")
-            row(mapping.name, icon: "network", selected: browser.pane.remoteLocation?.mappingID == mapping.id, detail: detail) {
+            row(mapping.name, icon: "network", selected: browser.pane.remoteLocation?.mappingID == mapping.id, detail: detail,
+                iconID: mapping.sidebarIconItem.id) {
                 browser.openRemoteMapping(mapping)
             }
             .help(mapping.remoteRoot.absolute)
-            .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: remoteMenu(mapping, state: state)) }
             .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: remoteMenu(mapping, state: state)) })
         }
     }
@@ -268,10 +274,10 @@ struct Sidebar: View {
     private var resourceLibraries: some View {
         section(SidebarSection.libraries.title)
         ForEach(browser.library.resourceLibraries) { library in
-            row(library.name, icon: "books.vertical", selected: browser.pane.resourceLibraryID == library.id) {
+            row(library.name, icon: "books.vertical", selected: browser.pane.resourceLibraryID == library.id,
+                iconID: library.sidebarIconItem.id) {
                 browser.openResourceLibrary(library)
             }
-            .contextMenu { ConfiguredMenuActions(browser: browser, object: .resourceLibrary, defaults: browser.resourceLibraryMenu(library)) }
             .modifier(KeyboardContextMenu { browser.configuredMenu(.resourceLibrary, defaults: browser.resourceLibraryMenu(library)) })
         }
         row("新建资料库…", icon: "plus", selected: false) { browser.editResourceLibrary() }
@@ -283,7 +289,6 @@ struct Sidebar: View {
             section(SidebarSection.network.title)
             ForEach(browser.library.networkVolumes) { volume in
                 locationRow(volume, title: volume.volume?.name ?? volume.name, icon: "network")
-                    .contextMenu { ConfiguredMenuActions(browser: browser, object: .location, defaults: browser.volumeMenu(volume, network: true)) }
                     .modifier(KeyboardContextMenu { browser.configuredMenu(.location, defaults: browser.volumeMenu(volume, network: true)) })
             }
         }
@@ -308,7 +313,7 @@ struct Sidebar: View {
     }
 
     private func row(_ title: String, icon: String, selected: Bool, detail: String? = nil, folderIcon: NavigationFolderIcon? = nil,
-                     action: @escaping () -> Void) -> some View {
+                     iconID: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label {
                 VStack(alignment: .leading, spacing: 1) {
@@ -316,7 +321,11 @@ struct Sidebar: View {
                     if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 }
             } icon: {
-                if let folderIcon { folderIcon }
+                if let iconID, let image = browser.settings.sidebarIconImage(for: iconID, theme: browser.selectedFileIconTheme,
+                                                                            light: colorScheme == .light) {
+                    Image(nsImage: image).resizable().scaledToFit().frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                } else if let folderIcon { folderIcon }
                 else {
                     Image(systemName: icon).foregroundStyle(selected ? theme.accentColor : .secondary)
                         .frame(width: 16)
@@ -333,7 +342,8 @@ struct Sidebar: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func locationRow(_ item: LocationReference, title: String? = nil, icon: String, personalized: Bool = true) -> some View {
+    private func locationRow(_ item: LocationReference, title: String? = nil, icon: String, personalized: Bool = true,
+                             iconID: String? = nil) -> some View {
         let url = item.availableURL
         let readOnly = url.map { url in
             if let mount = SMBMount.covering(url) { return mount.readOnly }
@@ -345,7 +355,7 @@ struct Sidebar: View {
         return row(title ?? item.name, icon: icon, selected: url?.path != nil && browser.pane.directory?.path == url?.path,
                    detail: detail.isEmpty ? nil : detail,
                    folderIcon: NavigationFolderIcon(url: url ?? item.url, fileTheme: browser.selectedFileIconTheme,
-                                                   personalized: personalized, symbol: icon)) {
+                                                   personalized: personalized, symbol: icon), iconID: iconID) {
             browser.openLocation(item, startsBrowseRoot: true)
         }
         .help(item.url.path)
@@ -442,16 +452,11 @@ struct DirectoryNodeMenu: ViewModifier {
         browser.directoryNodeCommands(url, in: pane ?? browser.pane)
     }
 
-    var actions: some View {
-        ConfiguredMenuActions(browser: browser, object: .directory, defaults: parts)
-    }
-
     func body(content: Content) -> some View {
-        content.contextMenu { actions }
-            .modifier(KeyboardContextMenu {
-                if let pane { browser.activate(pane) }
-                return browser.configuredMenu(.directory, defaults: parts)
-            })
+        content.modifier(KeyboardContextMenu {
+            if let pane { browser.activate(pane) }
+            return browser.configuredMenu(.directory, defaults: parts)
+        })
     }
 
 }

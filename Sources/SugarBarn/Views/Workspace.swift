@@ -176,7 +176,6 @@ struct Workspace: View {
         .padding(.vertical, 2).padding(.leading, 8).padding(.trailing, 2)
         .background(tab.id == browser.activeID ? theme.selectionColor(fallbackOpacity: 0.14) : theme.controlColor.opacity(0.6),
                     in: RoundedRectangle(cornerRadius: 5))
-        .contextMenu { ConfiguredMenuActions(browser: browser, object: .tab, defaults: browser.tabCommands(tab, open: openWindow)) }
         .modifier(KeyboardContextMenu { browser.configuredMenu(.tab, defaults: browser.tabCommands(tab, open: openWindow)) })
     }
 
@@ -436,6 +435,7 @@ private struct PaneContainer: View {
                             folderSizesEnabled: browser.settings.cachesFolderSizes == true, listingRevision: pane.listingRevision,
                             rowsRevision: pane.rowsRevision, rowIndexes: pane.presentation.indexes,
                             treeRows: pane.presentation.treeRows,
+                            treeUpdate: pane.presentation.treeUpdate,
                             fileIconTheme: browser.selectedFileIconTheme,
                             fileIconThemeRevision: FileIconThemeStore.shared.revision)
                     .id(SurfaceIdentifier(pane: pane.id, mode: pane.viewMode))
@@ -506,13 +506,16 @@ private struct HomePanel: View {
 
     @ViewBuilder private var sections: some View {
         group("收藏的文件", icon: "star", rows: browser.library.favorites) { row in
-            Button("移出收藏") { browser.library.favorites.removeAll { $0.id == row.id } }
+            Button("移出收藏", systemImage: "star.slash") { browser.library.favorites.removeAll { $0.id == row.id } }
+                .labelStyle(.titleAndIcon)
         }
         group("最近打开", icon: "clock", rows: browser.library.recent, clear: { browser.library.recent.removeAll() }) { row in
-            Button("从最近打开中移除") { browser.library.recent.removeAll { $0.id == row.id } }
+            Button("从最近打开中移除", systemImage: "minus.circle") { browser.library.recent.removeAll { $0.id == row.id } }
+                .labelStyle(.titleAndIcon)
         }
         group("固定目录", icon: "pin", rows: browser.library.pins) { row in
-            Button("取消固定") { browser.library.pins.removeAll { $0.id == row.id } }
+            Button("取消固定", systemImage: "pin.slash") { browser.library.removeQuickAccessFolder(row) }
+                .labelStyle(.titleAndIcon)
         }
     }
 
@@ -539,12 +542,18 @@ private struct HomePanel: View {
                 }
                 .buttonStyle(AppButtonStyle.plain).focusable().help(row.url.path)
                 .contextMenu {
-                    if offline { Button("检查连接") { browser.openLocation(row) } }
-                    else {
-                        Button("打开") { browser.activate(pane); browser.openLocation(row) }
-                        Button("打开所在目录并选中") { if let url = row.availableURL { browser.activate(pane); browser.locate(url) } }
+                    if offline {
+                        Button("检查连接", systemImage: "network") { browser.openLocation(row) }.labelStyle(.titleAndIcon)
                     }
-                    Button("复制完整路径") { browser.copyPaths([row.availableURL ?? row.url]) }
+                    else {
+                        Button("打开", systemImage: "arrow.up.forward.app") { browser.activate(pane); browser.openLocation(row) }
+                            .labelStyle(.titleAndIcon)
+                        Button("打开所在目录并选中", systemImage: "scope") {
+                            if let url = row.availableURL { browser.activate(pane); browser.locate(url) }
+                        }.labelStyle(.titleAndIcon)
+                    }
+                    Button("复制完整路径", systemImage: "link") { browser.copyPaths([row.availableURL ?? row.url]) }
+                        .labelStyle(.titleAndIcon)
                     actions(row)
                 }
             }

@@ -6,6 +6,26 @@ import XCTest
 
 final class WorkspaceSnapshotTests: XCTestCase {
     @MainActor
+    func testDirectoryTreeSortRestoresIndependentlyOfDetailSort() throws {
+        let pane = Pane(location: nil, showHidden: false)
+        pane.directoryTreeOrder = DirectoryTreeOrder(criterion: .accessed, ascending: false)
+        pane.setSort(.modified, ascending: true)
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let snapshot = try decoder.decode(PaneViewSnapshot.self, from: encoder.encode(pane.viewSnapshot))
+        let restored = Pane(location: nil, showHidden: false)
+        restored.restoreView(snapshot)
+        XCTAssertEqual(restored.directoryTreeOrder, pane.directoryTreeOrder)
+        XCTAssertEqual(restored.sort, .modified)
+        XCTAssertTrue(restored.ascending)
+
+        var previous = snapshot
+        previous.directoryTreeOrder = nil
+        restored.restoreView(try decoder.decode(PaneViewSnapshot.self, from: encoder.encode(previous)))
+        XCTAssertEqual(restored.directoryTreeOrder, DirectoryTreeOrder())
+    }
+
+    @MainActor
     func testDualBrowseIsTheDefaultAndLegacyTreeModeRestoresAsDualBrowse() throws {
         let browser = Browser()
         let restored = browser.restoredTab(TabSnapshot(left: nil, right: nil, split: false, onRight: false))

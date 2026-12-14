@@ -9,16 +9,16 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
 
     var catalog: [String] {
         switch self {
-        case .file: ["open", "preview", "path", "collect", "rename", "openWith", "copy", "cut", "share", "inspector",
-                     "info", "reveal", "favorite", "compress", "extract", "copyAcross", "moveAcross", "trash"]
-        case .directory: ["open", "newTab", "otherPane", "terminal", "pin", "paste", "path", "info", "reveal", "collect",
-                          "copy", "cut", "share", "rename", "compress", "copyAcross", "moveAcross", "systemTerminal", "trash"]
-        case .selection: ["copy", "collect", "copyAcross", "rename", "open", "preview", "cut", "path", "moveAcross", "compress", "share", "trash"]
+        case .file: ["open", "preview", "path", "collect", "rename", "extract", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
+                     "openWith", "compress", "info", "reveal", "inspector", "favorite"]
+        case .directory: ["open", "newTab", "otherPane", "path", "collect", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
+                          "paste", "compress", "info", "reveal", "terminal", "systemTerminal", "pin", "rename"]
+        case .selection: ["open", "preview", "path", "collect", "rename", "copy", "cut", "copyAcross", "moveAcross", "share", "trash", "compress"]
         case .background: ["folder", "paste", "terminal", "refresh", "text", "hidden", "sort.name", "sort.type", "sort.size",
                            "sort.modified", "sort.location", "group.none", "group.type"]
-        case .searchResult: ["open", "locate", "path", "collect", "paste", "openWith", "copy", "cut", "info", "reveal",
-                             "newTab", "otherPane", "pin", "terminal", "systemTerminal", "favorite", "preview", "rename",
-                             "share", "compress", "extract", "inspector", "copyAcross", "moveAcross", "trash"]
+        case .searchResult: ["open", "locate", "path", "collect", "extract", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
+                             "paste", "openWith", "compress", "info", "reveal", "newTab", "otherPane",
+                             "terminal", "systemTerminal", "pin", "inspector", "favorite", "preview", "rename"]
         case .location: ["open", "newTab", "otherPane", "terminal", "pin", "paste", "path", "compress", "info", "systemTerminal", "up",
                          "down", "unpin", "eject", "reconnect", "refresh", "removeOffline", "connect", "disconnect", "editMapping",
                          "disableMapping", "mount", "openMount", "mountPath", "mountTerminal", "legacySCP"]
@@ -35,8 +35,8 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
 
     var primaryCount: Int {
         switch self {
-        case .file, .directory, .location: 5
-        case .selection, .background, .searchResult: 4
+        case .file, .directory, .selection, .location: 5
+        case .background, .searchResult: 4
         case .column: 7
         case .remoteFile: 4
         case .remoteFolder: 6
@@ -46,7 +46,30 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
 
     var defaults: [MenuPlacement] {
         catalog.enumerated().map { index, key in
-            MenuPlacement(id: key, section: index < primaryCount || key == "trash" ? .primary : .more)
+            let section = fixedSection(for: key) ?? (index < primaryCount || key == "trash" ? .primary : .more)
+            return MenuPlacement(id: key, section: section)
+        }
+    }
+
+    func fixedSection(for key: String) -> MenuSection? {
+        if key == "pin" { return .more }
+        if key == "terminal" && self != .remoteFolder { return .more }
+        if (self == .directory || self == .searchResult) && (key == "path" || key == "collect") { return .primary }
+        return primaryFileActionIcon(key) == nil ? nil : .primary
+    }
+
+    func primaryFileActionIcon(_ key: String?) -> String? {
+        switch self {
+        case .file, .directory, .selection, .searchResult:
+            switch key {
+            case "copy", "copyAcross": return "doc.on.doc"
+            case "cut": return "scissors"
+            case "moveAcross": return "arrow.right"
+            case "share": return "square.and.arrow.up"
+            case "extract": return "folder.badge.plus"
+            default: return nil
+            }
+        default: return nil
         }
     }
 }
@@ -107,7 +130,11 @@ struct MenuParts {
 extension Library {
     func effectiveMenu(_ object: MenuObject, workspaceID: UUID?) -> [MenuPlacement]? {
         let workspace = namedWorkspaces.first { $0.id == workspaceID }
-        return workspace?.menuOverrides?[object] ?? menuLayouts[object]
+        let layout = workspace?.menuOverrides?[object] ?? menuLayouts[object]
+        return layout?.map { placement in
+            guard let section = object.fixedSection(for: placement.id) else { return placement }
+            return MenuPlacement(id: placement.id, section: section)
+        }
     }
 
     func saveMenu(_ layout: [MenuPlacement]?, for object: MenuObject, workspaceID: UUID?) {
@@ -152,12 +179,14 @@ extension Browser {
 
     func configuredMenu(_ object: MenuObject, defaults: MenuParts) -> NSMenu {
         let parts = menuParts(object, defaults: defaults)
-        let menu = commandMenu(parts.primary, more: parts.more, last: parts.last, grouped: true)
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
-        menu.addItem(ActionMenuItem(.init(title: "自定此菜单…", icon: "slider.horizontal.3") {
+        return commandMenu(parts.primary, more: parts.more + [customizeMenuCommand(object, defaults: defaults)],
+                           last: parts.last, grouped: true)
+    }
+
+    func customizeMenuCommand(_ object: MenuObject, defaults: MenuParts) -> FileCommand {
+        FileCommand(title: "自定义此菜单…", icon: "slider.horizontal.3") {
             DispatchQueue.main.async { self.customizeMenu(object, defaults: defaults) }
-        }))
-        return menu
+        }
     }
 }
 
@@ -169,23 +198,27 @@ struct ConfiguredMenuActions: View {
     var body: some View {
         let parts = browser.menuParts(object, defaults: defaults)
         group(parts.primary)
-        if !parts.more.isEmpty {
-            if !parts.primary.isEmpty { Divider() }
-            Menu("更多") { group(parts.more) }
-        }
         if !parts.last.isEmpty {
-            if !parts.primary.isEmpty || !parts.more.isEmpty { Divider() }
+            if !parts.primary.isEmpty { Divider() }
             group(parts.last)
         }
-        if !parts.all.isEmpty { Divider() }
-        Button("自定此菜单…") { browser.customizeMenu(object, defaults: defaults) }
+        if !parts.primary.isEmpty || !parts.last.isEmpty { Divider() }
+        Menu {
+            group(parts.more + [browser.customizeMenuCommand(object, defaults: defaults)])
+        } label: {
+            Label("更多", systemImage: "ellipsis.circle").labelStyle(.titleAndIcon)
+        }
     }
 
     private func group(_ commands: [FileCommand]) -> some View {
         ForEach(Array(contextCommandGroups(commands).enumerated()), id: \.offset) { index, commands in
             if index > 0 { Divider() }
             ForEach(Array(commands.enumerated()), id: \.offset) { _, command in
-                Button(command.menuTitle, action: command.perform).disabled(!command.enabled)
+                Button(action: command.perform) {
+                    Label { Text(command.menuTitle) } icon: { Image(nsImage: command.menuImage) }
+                        .labelStyle(.titleAndIcon)
+                }
+                .disabled(!command.enabled)
             }
         }
     }

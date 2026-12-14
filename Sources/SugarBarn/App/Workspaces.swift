@@ -73,13 +73,15 @@ extension Pane {
     var viewSnapshot: PaneViewSnapshot {
         PaneViewSnapshot(mode: viewMode, sort: sort, ascending: ascending, grouping: grouping,
                          visibleColumns: visibleColumns, widths: columnWidths, usesDefaultColumns: columnOverride == nil,
-                         sortsByRecentAccess: isRecentFiles ? sortsByRecentAccess : nil, sortColumn: sortColumn)
+                         sortsByRecentAccess: isRecentFiles ? sortsByRecentAccess : nil, sortColumn: sortColumn,
+                         directoryTreeOrder: directoryTreeOrder == DirectoryTreeOrder() ? nil : directoryTreeOrder)
     }
 
     func restoreView(_ snapshot: PaneViewSnapshot) {
         viewMode = snapshot.mode
         if let column = snapshot.sortColumn { setSort(column: column, ascending: snapshot.ascending) }
         else { setSort(snapshot.sort, ascending: snapshot.ascending, byRecentAccess: snapshot.sortsByRecentAccess ?? true) }
+        directoryTreeOrder = snapshot.directoryTreeOrder ?? DirectoryTreeOrder()
         setGrouping(snapshot.grouping)
         let inherits = snapshot.usesDefaultColumns ?? (snapshot.visibleColumns == DetailColumn.defaultColumns)
         columnOverride = inherits ? nil : snapshot.visibleColumns.intersection(DetailColumn.optionalColumns)

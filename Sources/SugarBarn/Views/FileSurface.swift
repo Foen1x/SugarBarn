@@ -16,6 +16,7 @@ enum FileDragSelection {
 
     static func writer(for url: URL) -> NSPasteboardItem {
         let item = NSPasteboardItem()
+        item.setString(url.absoluteString, forType: .fileURL)
         item.setString(url.path, forType: .init(stackType))
         return item
     }
@@ -54,9 +55,6 @@ final class FileTable: NSTableView, FileInputSurface {
     override func rightMouseDown(with event: NSEvent) { actions?.beginRightClick(event, index: fileIndex(at: event.locationInWindow)) }
     override func rightMouseDragged(with event: NSEvent) { actions?.dragRightClick(event) }
     override func rightMouseUp(with event: NSEvent) { actions?.endRightClick(event, in: self) }
-    override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        context == .withinApplication ? .copy : []
-    }
     override func draggingExited(_ sender: NSDraggingInfo?) {
         super.draggingExited(sender)
         actions?.clearDrag()
@@ -65,7 +63,9 @@ final class FileTable: NSTableView, FileInputSurface {
 
 final class FileTableRow: NSTableRowView {
     var theme = AppTheme.standard
-    var isAlternate = false
+    var isAlternate = false {
+        didSet { if oldValue != isAlternate { needsDisplay = true } }
+    }
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle {
         theme == .standard ? super.interiorBackgroundStyle : .normal
@@ -87,8 +87,40 @@ final class FileTableRow: NSTableRowView {
 }
 
 private final class FileNameCell: NSTableCellView {
-    let disclosure = NSButton()
+    static let iconSide: CGFloat = 17
+
+    let disclosure = FileDisclosureButton()
     var indentation: NSLayoutConstraint?
+}
+
+private final class FileDisclosureButton: NSButton {
+    private var hoverArea: NSTrackingArea?
+    private var hovering = false {
+        didSet { if oldValue != hovering { needsDisplay = true } }
+    }
+
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+        hovering = window.map { visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovering, window?.isKeyWindow == true {
+            NSColor.labelColor.withAlphaComponent(0.12).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
+        }
+        super.draw(dirtyRect)
+    }
 }
 
 final class FileGrid: NSCollectionView, FileInputSurface {
@@ -118,9 +150,6 @@ final class FileGrid: NSCollectionView, FileInputSurface {
     override func rightMouseDown(with event: NSEvent) { actions?.beginRightClick(event, index: fileIndex(at: event.locationInWindow)) }
     override func rightMouseDragged(with event: NSEvent) { actions?.dragRightClick(event) }
     override func rightMouseUp(with event: NSEvent) { actions?.endRightClick(event, in: self) }
-    override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        context == .withinApplication ? .copy : []
-    }
     override func draggingExited(_ sender: NSDraggingInfo?) {
         super.draggingExited(sender)
         actions?.clearDrag()
@@ -141,7 +170,7 @@ final class EntryHeader: NSTableHeaderView {
     override func rightMouseUp(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if bounds.contains(point), let menu = actions?.headerMenu(column(at: point)) {
-            menu.popUp(positioning: nil, at: point, in: self)
+            menu.popUpContextMenu(at: point, in: self)
         }
     }
 }
@@ -169,6 +198,8 @@ final class IconItem: NSCollectionViewItem {
 
     override func loadView() {
         view = NSView()
+        imageView = icon
+        textField = name
         view.wantsLayer = true
         view.layer?.cornerRadius = 6
         name.alignment = .center
@@ -257,6 +288,7 @@ struct FileSurface: NSViewRepresentable {
     var rowsRevision = 0
     var rowIndexes: [String: Int] = [:]
     var treeRows: [String: Pane.TreeRow]?
+    var treeUpdate: Pane.TreeUpdate?
     var fileIconTheme = FileIconTheme.system
     var fileIconThemeRevision = 0
 
@@ -394,6 +426,8 @@ struct FileSurface: NSViewRepresentable {
             view.register(IconItem.self, forItemWithIdentifier: .init("icon"))
             view.register(FileGroupHeader.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
                           withIdentifier: .init("group"))
+            view.register(NSView.self, forSupplementaryViewOfKind: NSCollectionView.elementKindInterItemGapIndicator,
+                          withIdentifier: .init("gap"))
             view.registerForDraggedTypes([.fileURL, RemoteDrag.pasteboardType])
             view.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
             view.setDraggingSourceOperationMask(.copy, forLocal: false)
@@ -427,9 +461,10 @@ struct FileSurface: NSViewRepresentable {
             let initial = requestedFocus == -1
             let dataChanged = initial || source.rowsRevision != next.rowsRevision
             let groupsChanged = dataChanged || source.grouping != next.grouping
-            let changed = groupsChanged || source.extensions != next.extensions || source.search != next.search
+            let appearanceChanged = source.extensions != next.extensions || source.search != next.search
                 || source.theme != next.theme
                 || source.checkboxes != next.checkboxes || source.marked != next.marked
+            let changed = groupsChanged || appearanceChanged
             let refreshSizes = source.folderSizesEnabled != next.folderSizesEnabled
                 || (next.folderSizesEnabled && source.listingRevision != next.listingRevision)
             let metadataColumns = next.visibleColumns.intersection(FileDetailMetadata.columns)
@@ -460,7 +495,15 @@ struct FileSurface: NSViewRepresentable {
                     layout.headerReferenceSize = NSSize(width: 10, height: groupHeaders.isEmpty ? 0 : 24)
                 }
             }
-            if changed, editing == nil { table?.reloadData(); grid?.reloadData() }
+            if changed, editing == nil {
+                if let table {
+                    if initial || appearanceChanged || columnsChanged || refreshSizes || refreshMetadata ||
+                        !applyTreeUpdate(to: table, from: old, to: next) {
+                        table.reloadData()
+                    }
+                }
+                grid?.reloadData()
+            }
             if old.search != next.search, let layout = grid?.collectionViewLayout as? NSCollectionViewFlowLayout {
                 layout.itemSize = Self.gridItemSize(search: next.search)
                 layout.invalidateLayout()
@@ -532,6 +575,41 @@ struct FileSurface: NSViewRepresentable {
                 requestedRename = next.renameRequest
                 DispatchQueue.main.async { [weak self] in self?.beginRename() }
             }
+        }
+
+        private func applyTreeUpdate(to table: NSTableView, from old: FileSurface, to next: FileSurface) -> Bool {
+            guard let update = next.treeUpdate, update.fromRevision == old.rowsRevision,
+                  let parent = old.rowIndexes[update.parent], next.rowIndexes[update.parent] == parent,
+                  let depth = old.treeRows?[update.parent]?.depth, next.treeRows?[update.parent]?.depth == depth,
+                  table.numberOfRows == old.entries.count else { return false }
+            func descendantRange(in surface: FileSurface) -> Range<Int> {
+                var end = parent + 1
+                while end < surface.entries.count, let row = surface.treeRows?[surface.entries[end].id], row.depth > depth {
+                    end += 1
+                }
+                return (parent + 1)..<end
+            }
+            let removed = descendantRange(in: old)
+            let inserted = descendantRange(in: next)
+            // AppKit can rebuild thousands of rows faster than applying a large edit batch.
+            guard removed.count + inserted.count <= 512 else { return false }
+            guard old.entries.count - removed.count == next.entries.count - inserted.count else { return false }
+            if !removed.isEmpty || !inserted.isEmpty {
+                table.beginUpdates()
+                if !removed.isEmpty { table.removeRows(at: IndexSet(integersIn: removed), withAnimation: []) }
+                if !inserted.isEmpty { table.insertRows(at: IndexSet(integersIn: inserted), withAnimation: []) }
+                table.endUpdates()
+                let visible = table.rows(in: table.visibleRect)
+                if visible.location != NSNotFound {
+                    for row in visible.location..<NSMaxRange(visible) {
+                        (table.rowView(atRow: row, makeIfNecessary: false) as? FileTableRow)?.isAlternate = row % 2 != 0
+                    }
+                }
+            }
+            if let name = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == DetailColumn.name.rawValue }) {
+                table.reloadData(forRowIndexes: IndexSet(integer: parent), columnIndexes: IndexSet(integer: name))
+            }
+            return true
         }
 
         private func fileIcon(_ entry: FileEntry) -> NSImage {
@@ -711,7 +789,7 @@ struct FileSurface: NSViewRepresentable {
                 let commands = recentFolder == nil ? 1 : 2
                 if popup.items.count > commands { popup.insertItem(.separator(), at: commands) }
             }
-            popup.popUp(positioning: nil, at: view.convert(point, from: nil), in: view)
+            popup.popUpContextMenu(at: view.convert(point, from: nil), in: view)
         }
 
         private func dropDirectory(at point: NSPoint, in content: NSView, sources: [FileReference]) -> URL? {
@@ -737,7 +815,10 @@ struct FileSurface: NSViewRepresentable {
             guard let view = responder else { return }
             let index = source.pane.selected.first.flatMap { rowByID[$0.id] }
             let point = index.flatMap { table?.rect(ofRow: $0).origin } ?? CGPoint(x: 8, y: 8)
-            _ = menu(index: index).popUp(positioning: nil, at: point, in: view)
+            let visible = view.visibleRect
+            let anchor = NSPoint(x: max(point.x, visible.minX + 4),
+                                 y: min(max(point.y, visible.minY + 4), visible.maxY - 4))
+            menu(index: index).popUpContextMenu(at: anchor, in: view)
         }
 
         func key(_ event: NSEvent) -> Bool {
@@ -912,15 +993,15 @@ struct FileSurface: NSViewRepresentable {
         }
 
         @objc func toggleRow(_ sender: NSButton) {
-            guard rows.indices.contains(sender.tag) else { return }
-            let id = rows[sender.tag].id
+            let row = table?.row(for: sender) ?? sender.tag
+            guard rows.indices.contains(row) else { return }
+            let id = rows[row].id
             if sender.state == .on { source.pane.selection.insert(id) } else { source.pane.selection.remove(id) }
             activate()
         }
 
         @objc private func toggleTreeRow(_ sender: NSButton) {
-            let row = sender.tag
-            guard rows.indices.contains(row), let state = source.treeRows?[rows[row].id] else { return }
+            guard let row = table?.row(for: sender), rows.indices.contains(row), let state = source.treeRows?[rows[row].id] else { return }
             activate()
             source.pane.setTreeExpanded(rows[row], expanded: !state.expanded)
         }
@@ -1009,14 +1090,14 @@ struct FileSurface: NSViewRepresentable {
                             indent,
                             disclosure.trailingAnchor.constraint(equalTo: icon.leadingAnchor, constant: -2),
                             disclosure.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
-                            disclosure.widthAnchor.constraint(equalToConstant: 14),
-                            disclosure.heightAnchor.constraint(equalToConstant: 18)
+                            disclosure.widthAnchor.constraint(equalToConstant: FileNameCell.iconSide),
+                            disclosure.heightAnchor.constraint(equalTo: disclosure.widthAnchor)
                         ])
                     }
                     NSLayoutConstraint.activate([
                         icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                        icon.widthAnchor.constraint(equalToConstant: 17),
-                        icon.heightAnchor.constraint(equalToConstant: 17)
+                        icon.widthAnchor.constraint(equalToConstant: FileNameCell.iconSide),
+                        icon.heightAnchor.constraint(equalTo: icon.widthAnchor)
                     ])
                     left = icon.trailingAnchor
                     let group = NSTextField(labelWithString: "")
@@ -1041,10 +1122,9 @@ struct FileSurface: NSViewRepresentable {
             case .name:
                 if let nameCell = cell as? FileNameCell {
                     let state = source.treeRows?[entry.id]
-                    nameCell.indentation?.constant = state.map { 21 + 16 * CGFloat(min($0.depth, 24)) } ?? 5
+                    nameCell.indentation?.constant = state.map { 7 + FileNameCell.iconSide + 16 * CGFloat(min($0.depth, 24)) } ?? 5
                     let disclosure = nameCell.disclosure
                     disclosure.isHidden = state == nil || !entry.browsable
-                    disclosure.tag = row
                     let expanded = state?.expanded == true
                     disclosure.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right",
                                                accessibilityDescription: nil)
@@ -1148,6 +1228,9 @@ struct FileSurface: NSViewRepresentable {
 
         func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: String,
                             at indexPath: IndexPath) -> NSView {
+            if kind == NSCollectionView.elementKindInterItemGapIndicator {
+                return collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: .init("gap"), for: indexPath)
+            }
             let header = collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: .init("group"), for: indexPath)
             if let header = header as? FileGroupHeader, sectionStarts.indices.contains(indexPath.section) {
                 header.label.stringValue = groupHeaders[sectionStarts[indexPath.section]] ?? ""
@@ -1253,7 +1336,7 @@ struct FileSurface: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
                        endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-            endStackDrag(at: screenPoint, in: tableView.window)
+            endStackDrag(at: screenPoint, in: tableView.window, operation: operation)
         }
 
         func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
@@ -1278,7 +1361,7 @@ struct FileSurface: NSViewRepresentable {
 
         func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                             endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
-            endStackDrag(at: screenPoint, in: collectionView.window)
+            endStackDrag(at: screenPoint, in: collectionView.window, operation: operation)
         }
 
         func collectionView(_ collectionView: NSCollectionView, validateDrop info: NSDraggingInfo,
@@ -1300,18 +1383,21 @@ struct FileSurface: NSViewRepresentable {
         }
 
         private func beginStackDrag(_ urls: [URL]) {
-            source.browser.beginStackDrag(urls.map { FileReference($0) })
+            let references = urls.map { FileReference($0) }
+            FileDragSelection.references = Dictionary(references.map { ($0.location.url.path, $0) },
+                                                      uniquingKeysWith: { first, _ in first })
+            source.browser.beginStackDrag(references)
         }
 
-        private func endStackDrag(at screenPoint: NSPoint, in window: NSWindow?) {
+        private func endStackDrag(at screenPoint: NSPoint, in window: NSWindow?, operation: NSDragOperation) {
             let browser = source.browser
+            defer { FileDragSelection.references.removeAll() }
             // AppKit can finish a drag before the newly revealed SwiftUI destination registers it.
-            if let window, NSEvent.pressedMouseButtons & 1 == 0, NSApp.currentEvent?.type != .keyDown,
-               browser.stackContains(window.convertPoint(fromScreen: screenPoint), in: window),
-               browser.acceptStackDrag() { return }
-            if let window, NSEvent.pressedMouseButtons & 1 == 0, NSApp.currentEvent?.type != .keyDown,
-               let folder = browser.recentFolder(at: window.convertPoint(fromScreen: screenPoint), in: window),
-               browser.acceptRecentFolderDrop(folder) { return }
+            if operation.isEmpty, let window, NSEvent.pressedMouseButtons & 1 == 0, NSApp.currentEvent?.type != .keyDown {
+                let point = window.convertPoint(fromScreen: screenPoint)
+                if browser.stackContains(point, in: window), browser.acceptStackDrag() { return }
+                if let folder = browser.recentFolder(at: point, in: window), browser.acceptRecentFolderDrop(folder) { return }
+            }
             browser.cancelStackDrag()
         }
 
@@ -1358,8 +1444,9 @@ struct FileSurface: NSViewRepresentable {
                 }
             }
             guard let target, !validateDrop(info, target: target).isEmpty else { return false }
-            let urls = dragSources(info)
-            source.browser.transfer(urls, to: target, kind: dragKind(urls, target: target, info: info))
+            guard let sources = FileDragSelection.sources(for: info), !sources.isEmpty else { return false }
+            let kind = dragKind(sources.map(\.location.url), target: target, info: info)
+            source.browser.transfer(sources, to: target, kind: kind)
             return true
         }
 

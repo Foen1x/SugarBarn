@@ -82,10 +82,24 @@ enum FileIconThemeDownloads {
     }
 
     private static func fetch(_ url: URL, maximum: Int, timeout: TimeInterval = 30) async throws -> Data {
+        do {
+            return try await fetchOnce(url, maximum: maximum, timeout: timeout)
+        } catch let error as URLError where error.code == .secureConnectionFailed || error.code == .networkConnectionLost {
+            try Task.checkCancellation()
+            do {
+                return try await fetchOnce(url, maximum: maximum, timeout: timeout)
+            } catch let failure as URLError where failure.code == .secureConnectionFailed {
+                let host = failure.failingURL?.host ?? url.host ?? "GitHub"
+                throw FileProblem("与 \(host) 的 TLS 握手失败。请检查代理是否可以访问此域名，再刷新目录或重试下载。")
+            }
+        }
+    }
+
+    private static func fetchOnce(_ url: URL, maximum: Int, timeout: TimeInterval) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let session = try AppNetworkProxy.session()
-        defer { session.finishTasksAndInvalidate() }
+        defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let final = http.url, final.scheme == "https", let host = final.host?.lowercased(),

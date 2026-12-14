@@ -52,12 +52,34 @@ final class FileIconThemeTests: XCTestCase {
     func testPreferencesKeepTheStringRepresentationAndReadOlderSettings() throws {
         let legacy = try JSONDecoder().decode(Preferences.self, from: Data(#"{"startup":"指定目录","keys":"Mac","terminalShortcut":"⌃反引号","hidden":false,"extensions":true,"checkboxes":false}"#.utf8))
         XCTAssertNil(legacy.fileIconTheme)
+        XCTAssertNil(legacy.sidebarItemIcons)
         for id in ["system", "material", "vscode-icons", "catppuccin", "contributor.extra"] {
             let data = try JSONEncoder().encode(id)
             let theme = try JSONDecoder().decode(FileIconTheme.self, from: data)
             XCTAssertEqual(theme.rawValue, id)
             XCTAssertEqual(try JSONEncoder().encode(theme), data)
         }
+    }
+
+    @MainActor
+    func testSidebarArtUsesTheSavedThemeAndItsLightAndDarkVariants() throws {
+        var settings = Preferences()
+        let item = SidebarIconItem.quickAccessID("recentFiles")
+        let folder = try XCTUnwrap(SidebarThemeIcon.choices(for: .catppuccin).first)
+        XCTAssertEqual(folder.id, "folder")
+        settings.setSidebarIcon(folder.id, for: item, theme: .catppuccin)
+        let dark = try XCTUnwrap(settings.sidebarIconImage(for: item, theme: .catppuccin, light: false))
+        let light = try XCTUnwrap(settings.sidebarIconImage(for: item, theme: .catppuccin, light: true))
+        XCTAssertNotEqual(dark.tiffRepresentation, light.tiffRepresentation)
+        XCTAssertNil(settings.sidebarIconImage(for: item, theme: .vscodeIcons, light: false))
+        let native = try XCTUnwrap(SidebarThemeIcon.choices(for: .system).first)
+        settings.setSidebarIcon(native.id, for: item, theme: .system)
+        XCTAssertNotNil(settings.sidebarIconImage(for: item, theme: .system, light: false))
+        settings.setSidebarIcon(nil, for: item, theme: .system)
+        XCTAssertNil(settings.sidebarIcon(for: item, theme: .system))
+        XCTAssertEqual(settings.sidebarIcon(for: item, theme: .catppuccin), folder.id)
+        settings.setSidebarIcon("name:../../image.png", for: item, theme: .catppuccin)
+        XCTAssertNil(settings.sidebarIconImage(for: item, theme: .catppuccin, light: true))
     }
 
     @MainActor

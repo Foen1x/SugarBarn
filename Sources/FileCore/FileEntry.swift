@@ -136,6 +136,27 @@ public enum DirectoryReader {
         return entries
     }
 
+    public static func folders(in directory: URL, showHidden: Bool, dateKey: URLResourceKey? = nil,
+                               cancel: CancellationFlag? = nil) throws -> [FileEntry] {
+        try cancel?.check()
+        let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+        let directoryKey: Set<URLResourceKey> = [.isDirectoryKey]
+        var folderKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey]
+        if let dateKey { folderKeys.insert(dateKey) }
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
+                                                               options: options)
+        var folders: [FileEntry] = []
+        var typeNames: [UTType: String] = [:]
+        for url in urls {
+            try cancel?.check()
+            guard (try? url.resourceValues(forKeys: directoryKey))?.isDirectory == true else { continue }
+            if let entry = try? FileEntry(url, keys: folderKeys, typeNames: &typeNames), entry.browsable {
+                folders.append(entry)
+            }
+        }
+        return folders
+    }
+
     public static func matches(_ name: String, query: String) -> Bool {
         name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
     }

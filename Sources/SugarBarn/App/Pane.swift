@@ -10,7 +10,13 @@ enum SearchScope: String, CaseIterable, Identifiable {
 enum PaneViewMode: String, CaseIterable, Identifiable, Codable {
     case dualBrowse = "双窗浏览", directoryTree = "fileTree", details = "详情列表", icons = "图标视图", columns = "分栏视图"
     var id: Self { self }
-    var title: String { self == .directoryTree ? "目录树" : rawValue }
+    var title: String {
+        switch self {
+        case .dualBrowse: "目录浏览"
+        case .directoryTree: "目录树"
+        default: rawValue
+        }
+    }
 
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
@@ -111,6 +117,13 @@ final class Pane: Identifiable {
         var rows: [FileEntry] = []
         var indexes: [String: Int] = [:]
         var treeRows: [String: TreeRow]? = nil
+        var treeUpdate: TreeUpdate?
+        fileprivate var treeSort: TreeSortCache?
+    }
+
+    struct TreeUpdate: Sendable {
+        let parent: String
+        let fromRevision: Int
     }
 
     struct TreeRow: Sendable {
@@ -118,37 +131,65 @@ final class Pane: Identifiable {
         let expanded: Bool
     }
 
+    fileprivate struct RowOrder: Equatable, Sendable {
+        let sort: DirectorySort?
+        let column: DetailColumn?
+        let ascending: Bool
+        let folderSizes: [String: Int64]
+
+        func apply(to entries: [FileEntry]) -> [FileEntry] {
+            if let column { return FileDetailMetadata.order(entries, by: column, ascending: ascending) }
+            return sort?.order(entries, ascending: ascending, folderSizes: folderSizes, foldersFirst: true) ?? entries
+        }
+    }
+
+    fileprivate struct TreeSortCache: Sendable {
+        let order: RowOrder
+        let rootRevision: Int
+        let root: [FileEntry]
+        var branches: [UUID: [FileEntry]]
+    }
+
     private struct RowRequest: Sendable {
         let revision: Int
         let source: [FileEntry]
         let filter: String
-        let sort: DirectorySort?
-        let sortColumn: DetailColumn?
-        let ascending: Bool
+        let order: RowOrder
         let grouping: FileGrouping
-        let folderSizes: [String: Int64]
         let keepSelection: Bool
-        let expandedDirectories: [String: [FileEntry]]?
+        let expandedDirectories: [String: DirectoryOutline.Listing]?
+        let cachedVersions: Set<UUID>
+        let rootRevision: Int
+        let treeCache: TreeSortCache?
+        let treeUpdate: TreeUpdate?
 
         func prepare() -> RowPresentation {
             let matching = filter.isEmpty ? source : source.filter { DirectoryReader.matches($0.name, query: filter) }
             if let expandedDirectories {
+                let previous = treeCache?.order == order ? treeCache : nil
+                let root = previous.flatMap { $0.rootRevision == rootRevision ? $0.root : nil } ?? order.apply(to: matching)
+                var sorted = previous?.branches.filter { cachedVersions.contains($0.key) } ?? [:]
                 var rows: [FileEntry] = []
                 var indexes: [String: Int] = [:]
                 var treeRows: [String: TreeRow] = [:]
                 func append(_ entries: [FileEntry], depth: Int) {
-                    for entry in ordered(entries) where indexes[entry.id] == nil {
+                    for entry in entries where indexes[entry.id] == nil {
                         let children = expandedDirectories[entry.id]
                         indexes[entry.id] = rows.count
                         rows.append(entry)
                         treeRows[entry.id] = TreeRow(depth: depth, expanded: children != nil)
-                        if let children { append(children, depth: depth + 1) }
+                        if let children {
+                            let entries = sorted[children.version] ?? order.apply(to: children.entries)
+                            sorted[children.version] = entries
+                            append(entries, depth: depth + 1)
+                        }
                     }
                 }
-                append(matching, depth: 0)
-                return RowPresentation(rows: rows, indexes: indexes, treeRows: treeRows)
+                append(root, depth: 0)
+                return RowPresentation(rows: rows, indexes: indexes, treeRows: treeRows, treeUpdate: treeUpdate,
+                                       treeSort: TreeSortCache(order: order, rootRevision: rootRevision, root: root, branches: sorted))
             }
-            var sortedRows = ordered(matching)
+            var sortedRows = order.apply(to: matching)
             if grouping == .type {
                 let folders = sortedRows.filter(\.browsable)
                 let groups = Dictionary(grouping: sortedRows.filter { !$0.browsable }, by: \.type)
@@ -159,10 +200,6 @@ final class Pane: Identifiable {
             return RowPresentation(rows: sortedRows, indexes: indexes)
         }
 
-        private func ordered(_ entries: [FileEntry]) -> [FileEntry] {
-            if let sortColumn { return FileDetailMetadata.order(entries, by: sortColumn, ascending: ascending) }
-            return sort?.order(entries, ascending: ascending, folderSizes: folderSizes, foldersFirst: true) ?? entries
-        }
     }
     var selection: Set<String> = []
     var viewMode: PaneViewMode = .dualBrowse {
@@ -179,6 +216,7 @@ final class Pane: Identifiable {
         return directory
     }
     var showsDualBrowse: Bool { viewMode == .dualBrowse && dualBrowseRoot != nil }
+    var directoryTreeOrder = DirectoryTreeOrder()
     var showsFileTree: Bool { viewMode == .directoryTree && directory != nil && remoteLocation == nil && !showsSource && !hasSearch }
     private struct Order {
         var sort = DirectorySort.name
@@ -226,7 +264,7 @@ final class Pane: Identifiable {
     @ObservationIgnored private var pendingRows: RowRequest?
     @ObservationIgnored private lazy var outline: DirectoryOutline = {
         let outline = DirectoryOutline()
-        outline.didChange = { [weak self] in self?.updateRows() }
+        outline.didChange = { [weak self] path in self?.updateRows(changedBranch: path) }
         return outline
     }()
     @ObservationIgnored private let directoryWorker = DispatchQueue(label: "com.sugarbarn.directory-read", qos: .userInitiated)
@@ -241,7 +279,10 @@ final class Pane: Identifiable {
     @ObservationIgnored private var evicted = false
     @ObservationIgnored private var needsObservation = true
     @ObservationIgnored private var restoreScroll = false
-    @ObservationIgnored private var directoryRows: [FileEntry] = []
+    @ObservationIgnored private var directoryRowsRevision = 0
+    @ObservationIgnored private var directoryRows: [FileEntry] = [] {
+        didSet { directoryRowsRevision += 1 }
+    }
     @ObservationIgnored private var searchRows: [FileEntry] = []
     @ObservationIgnored private var ordinarySelection: Set<String>?
     @ObservationIgnored private var savedOffsets: [PaneViewMode: CGPoint]?
@@ -890,18 +931,23 @@ final class Pane: Identifiable {
         }
     }
 
-    private func updateRows(keepSelection: Bool = false) {
+    private func updateRows(keepSelection: Bool = false, changedBranch: String? = nil) {
         rowRequestRevision += 1
+        let tree = showsFileTree
+        let order = RowOrder(sort: sortsByRecentAccess ? nil : sort, column: sortColumn, ascending: ascending,
+                             folderSizes: sort == .size && Library.shared.settings.cachesFolderSizes == true
+                                 ? FolderSizeCache.shared.cachedSizes : [:])
+        let treeUpdate = !preparingRows && pendingRows == nil
+            ? changedBranch.map { TreeUpdate(parent: $0, fromRevision: rowsRevision) } : nil
         let request = RowRequest(
             revision: rowRequestRevision, source: isSearch ? searchRows : directoryRows,
-            filter: scope == .current ? query : "", sort: sortsByRecentAccess ? nil : sort,
-            sortColumn: sortColumn,
-            ascending: ascending, grouping: grouping,
-            folderSizes: sort == .size && Library.shared.settings.cachesFolderSizes == true ? FolderSizeCache.shared.cachedSizes : [:],
-            keepSelection: keepSelection, expandedDirectories: showsFileTree ? outline.entries : nil
+            filter: scope == .current ? query : "", order: order, grouping: grouping,
+            keepSelection: keepSelection, expandedDirectories: tree ? outline.listings : nil,
+            cachedVersions: tree ? outline.cachedVersions : [], rootRevision: directoryRowsRevision,
+            treeCache: presentation.treeSort, treeUpdate: treeUpdate
         )
-        if request.sortColumn == nil, request.source.count < 512,
-           (request.expandedDirectories?.values.reduce(0) { $0 + $1.count } ?? 0) < 512 {
+        if request.order.column == nil, request.source.count < 512,
+           (request.expandedDirectories?.values.reduce(0) { $0 + $1.entries.count } ?? 0) < 512 {
             pendingRows = nil
             applyRows(request.prepare(), for: request)
         } else {
@@ -978,7 +1024,7 @@ final class Pane: Identifiable {
 
     func setTreeExpanded(_ entry: FileEntry, expanded: Bool) {
         guard observing, showsFileTree, entry.browsable, presentation.indexes[entry.id] != nil else { return }
-        outline.setExpanded(entry, expanded: expanded, showHidden: showHidden)
+        outline.setExpanded(entry.url, expanded: expanded, showHidden: showHidden, reportError: true)
     }
 
     func conditionCandidates(includeFilteredOut: Bool) -> [FileEntry] {

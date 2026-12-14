@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct NavigationFolderIcon: View {
+    static let side: CGFloat = 16
+
     let url: URL
     let fileTheme: FileIconTheme
     var personalized = true
@@ -16,7 +18,7 @@ struct NavigationFolderIcon: View {
         Image(nsImage: image)
             .resizable()
             .scaledToFit()
-            .frame(width: 16, height: 16)
+            .frame(width: Self.side, height: Self.side)
             .overlay(alignment: .bottomTrailing) {
                 if personalized, specific == nil, let symbol {
                     Image(systemName: symbol)

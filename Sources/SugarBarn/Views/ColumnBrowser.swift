@@ -5,34 +5,31 @@ struct ColumnBrowser<CurrentColumn: View>: View {
     let browser: Browser
     let pane: Pane
     @ViewBuilder let currentColumn: () -> CurrentColumn
-    @State private var displayedPath: String?
 
     var body: some View {
         let ancestors = pane.columnAncestors
+        let currentPath = pane.directory?.path ?? pane.title
         GeometryReader { geometry in
-            ScrollView(.horizontal) {
-                HStack(spacing: 0) {
-                    ForEach(Array(ancestors.enumerated()), id: \.element.path) { index, folder in
-                        let next = index + 1 < ancestors.count ? ancestors[index + 1] : pane.directory
-                        AncestorColumn(browser: browser, pane: pane, directory: folder, next: next)
-                            .frame(width: 175)
-                        Divider()
-                    }
-                    VStack(spacing: 0) {
-                        Text(pane.title).font(.caption.weight(.semibold)).lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                        Divider()
-                        currentColumn()
-                    }
-                    .frame(width: max(185, ancestors.isEmpty ? geometry.size.width : geometry.size.width - 175))
-                    .id(pane.directory?.path ?? pane.title)
+            let width = geometry.size.width
+            let ancestorWidth = width / CGFloat(max(5, ancestors.count + 1))
+            let dividerWidth = min(1, ancestorWidth)
+            HStack(spacing: 0) {
+                ForEach(Array(ancestors.enumerated()), id: \.element.path) { index, folder in
+                    let next = index + 1 < ancestors.count ? ancestors[index + 1] : pane.directory
+                    AncestorColumn(browser: browser, pane: pane, directory: folder, next: next)
+                        .frame(width: ancestorWidth - dividerWidth)
+                    Divider().frame(width: dividerWidth)
                 }
-                .scrollTargetLayout()
-                .frame(height: geometry.size.height)
+                VStack(spacing: 0) {
+                    Text(pane.title).font(.caption.weight(.semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                    Divider()
+                    currentColumn()
+                }
+                .frame(width: width - CGFloat(ancestors.count) * ancestorWidth)
+                .id(currentPath)
             }
-            .scrollPosition(id: $displayedPath, anchor: .trailing)
-            .defaultScrollAnchor(.trailing)
-            .onChange(of: pane.directory?.path, initial: true) { _, path in displayedPath = path }
+            .frame(height: geometry.size.height)
         }
     }
 }
@@ -70,11 +67,14 @@ private struct AncestorColumn: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(directory.lastPathComponent.isEmpty ? "/" : directory.lastPathComponent) { navigate(directory) }
-                .buttonStyle(AppButtonStyle.plain).font(.caption.weight(.semibold))
-                .frame(maxWidth: .infinity, alignment: .leading).padding(8).help(directory.path)
-                .focusable()
-                .modifier(DirectoryNodeMenu(browser: browser, url: directory, pane: pane))
+            Button { navigate(directory) } label: {
+                Text(directory.lastPathComponent.isEmpty ? "/" : directory.lastPathComponent)
+                    .onDrag { NSItemProvider(object: directory as NSURL) }
+            }
+            .buttonStyle(AppButtonStyle.plain).font(.caption.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .leading).padding(8).help(directory.path)
+            .focusable()
+            .modifier(DirectoryNodeMenu(browser: browser, url: directory, pane: pane))
             Divider()
             if unavailable {
                 Text("无法读取").font(.caption).foregroundStyle(.secondary).padding(8)
@@ -110,11 +110,13 @@ private struct AncestorColumn: View {
                                 .padding(.horizontal, 6).frame(height: 24)
                                 .contentShape(Rectangle())
                                 .background(selected ? theme.selectionColor() : .clear, in: RoundedRectangle(cornerRadius: 4))
+                                .onDrag { NSItemProvider(object: file.url as NSURL) }
                             }
                             .buttonStyle(AppButtonStyle.plain).help(file.url.path)
                             .accessibilityAddTraits(selected ? .isSelected : [])
                             if file.browsable {
-                                button.focusable().modifier(DirectoryNodeMenu(browser: browser, url: file.url, pane: pane))
+                                button.focusable()
+                                    .modifier(DirectoryNodeMenu(browser: browser, url: file.url, pane: pane))
                             } else {
                                 button
                             }

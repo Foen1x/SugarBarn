@@ -2,6 +2,53 @@ import AppKit
 import FileCore
 import SwiftUI
 
+struct DirectoryTreeOrder: Codable, Equatable, Sendable {
+    enum Criterion: String, Codable, CaseIterable, Sendable {
+        case name, created, modified, accessed
+
+        var title: String {
+            switch self {
+            case .name: "名称"
+            case .created: "创建日期"
+            case .modified: "修改日期"
+            case .accessed: "最后访问日期"
+            }
+        }
+    }
+
+    var criterion = Criterion.name
+    var ascending = true
+
+    var reader: DirectoryOutline.Reader {
+        { url, hidden, cancel in
+            let dateKey: URLResourceKey?
+            switch criterion {
+            case .name: dateKey = nil
+            case .created: dateKey = .creationDateKey
+            case .modified: dateKey = .contentModificationDateKey
+            case .accessed: dateKey = .contentAccessDateKey
+            }
+            let folders = try DirectoryReader.folders(in: url, showHidden: hidden, dateKey: dateKey, cancel: cancel)
+            if criterion == .name { return DirectorySort.name.order(folders, ascending: ascending) }
+            let names = folders.map(\.name)
+            let dates = folders.map { folder in
+                switch criterion {
+                case .name: Date.distantPast
+                case .created: folder.created ?? .distantPast
+                case .modified: folder.modified ?? .distantPast
+                case .accessed: folder.accessed ?? .distantPast
+                }
+            }
+            return folders.indices.sorted { left, right in
+                if dates[left] != dates[right] { return ascending ? dates[left] < dates[right] : dates[left] > dates[right] }
+                let comparison = names[left].localizedStandardCompare(names[right])
+                if comparison == .orderedSame { return folders[left].id < folders[right].id }
+                return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
+            }.map { folders[$0] }
+        }
+    }
+}
+
 struct DualBrowseView<Details: View>: View {
     static var minimumWidth: CGFloat { 276 }
 
@@ -13,16 +60,18 @@ struct DualBrowseView<Details: View>: View {
     var body: some View {
         let symbol = browser.library.standardDirectories.first { $0.1.path == root.path }?.2
         HSplitView {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        DirectoryTreeBranch(url: root, rootSymbol: symbol, browser: browser, pane: pane,
-                                            currentDirectory: pane.directory?.resolvingSymlinksInPath(), expandsInitially: true) { path in
-                            proxy.scrollTo(path)
+            VStack(spacing: 0) {
+                sortMenu
+                Divider()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            FolderTree(root: FolderTreeRoot(url: root, symbol: symbol), browser: browser, pane: pane,
+                                       order: pane.directoryTreeOrder, reveal: { proxy.scrollTo($0) })
                         }
                         .id(root.path)
+                        .padding(6)
                     }
-                    .padding(6)
                 }
             }
             .id(pane.id)
@@ -35,6 +84,45 @@ struct DualBrowseView<Details: View>: View {
                 .frame(minWidth: 150, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
         }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("排序方式", selection: Binding(
+                get: { pane.directoryTreeOrder.criterion },
+                set: {
+                    pane.directoryTreeOrder.criterion = $0
+                    browser.saveWorkspace()
+                }
+            )) {
+                ForEach(DirectoryTreeOrder.Criterion.allCases, id: \.self) { criterion in
+                    Text(criterion.title).tag(criterion)
+                }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Picker("排序方向", selection: Binding(
+                get: { pane.directoryTreeOrder.ascending },
+                set: {
+                    pane.directoryTreeOrder.ascending = $0
+                    browser.saveWorkspace()
+                }
+            )) {
+                Text("升序").tag(true)
+                Text("降序").tag(false)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(pane.directoryTreeOrder.criterion.title, systemImage: "arrow.up.arrow.down")
+                .lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .font(.caption)
+        .padding(.horizontal, 8)
+        .frame(height: 27)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("文件夹树排序")
+        .help("文件夹树排序")
     }
 }
 
@@ -86,155 +174,217 @@ struct DirectoryTree: View {
     let browser: Browser
 
     var body: some View {
-        ForEach(roots) { root in
-            DirectoryTreeBranch(url: root.url, title: root.title, rootSymbol: root.symbol, browser: browser)
+        ForEach(roots, id: \.url) { root in
+            FolderTree(root: root, browser: browser)
         }
     }
 
-    private var roots: [Root] {
+    private var roots: [FolderTreeRoot] {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        var roots = [Root(url: home, title: "个人目录", symbol: "house")]
+        var roots = [FolderTreeRoot(url: home, title: "个人目录", symbol: "house")]
         var seen = Set([home.path])
         for volume in browser.library.knownVolumes {
             if let url = volume.availableURL, seen.insert(url.path).inserted {
-                roots.append(Root(url: url, title: volume.volume?.name ?? volume.name,
-                                  symbol: url.path == "/" ? "internaldrive" : "externaldrive"))
+                roots.append(FolderTreeRoot(url: url, title: volume.volume?.name ?? volume.name,
+                                            symbol: url.path == "/" ? "internaldrive" : "externaldrive"))
             }
         }
         return roots
     }
-
-    private struct Root: Identifiable {
-        let url: URL
-        let title: String
-        let symbol: String
-        var id: String { url.path }
-    }
 }
 
-private struct DirectoryTreeBranch: View {
+private struct FolderTreeRoot: Equatable {
     let url: URL
-    var title: String? = nil
-    var rootSymbol: String? = nil
-    var isRoot = true
-    let browser: Browser
-    var pane: Pane? = nil
-    var currentDirectory: URL? = nil
-    var expandsInitially = false
-    var reveal: ((String) -> Void)? = nil
-    @Environment(\.appTheme) private var theme
-    @State private var expanded = false
-    @State private var children: [FileEntry] = []
-    @State private var error: String?
-    @State private var loading = false
-    @State private var revision = 0
-    @State private var watcher: DirectoryEvents?
+    var title: String?
+    var symbol: String?
+}
 
-    private var selected: Bool {
-        guard let currentDirectory else { return false }
-        return currentDirectory.path == url.resolvingSymlinksInPath().path
+private struct FolderTree: View {
+    let root: FolderTreeRoot
+    let browser: Browser
+    var pane: Pane?
+    var order = DirectoryTreeOrder()
+    var reveal: ((String) -> Void)?
+    @State private var outline = DirectoryOutline(reader: DirectoryTreeOrder().reader)
+    @State private var selectedPath: String?
+    @State private var pendingReveal: String?
+    @State private var revealRequest: String?
+
+    private enum RowKind: Hashable {
+        case folder
+        case loading
+        case error(String)
+    }
+
+    private struct Row: Identifiable {
+        struct ID: Hashable { let path: String; let kind: RowKind }
+        let folder: FolderTreeRoot
+        let depth: Int
+        let kind: RowKind
+        var id: ID { ID(path: folder.url.path, kind: kind) }
     }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            if loading { ProgressView().controlSize(.small).padding(4) }
-            if let error {
+        let revision = outline.revision
+        ForEach(visibleRows) { row in
+            switch row.kind {
+            case .folder:
+                FolderTreeRow(folder: row.folder, isRoot: row.depth == 0, browser: browser, pane: pane,
+                              selected: row.folder.url.path == selectedPath,
+                              expanded: outline.isExpanded(row.folder.url.path)) { expanded in
+                    pendingReveal = nil
+                    outline.setExpanded(row.folder.url, expanded: expanded, showHidden: browser.settings.hidden)
+                }
+                .id(row.folder.url.path)
+                .padding(.leading, indentation(row.depth))
+            case .loading:
+                ProgressView().controlSize(.small)
+                    .padding(4)
+                    .padding(.leading, indentation(row.depth))
+            case .error(let message):
                 Button("选择位置授权…") {
                     if let pane { browser.activate(pane) }
                     browser.grantLocation()
                 }
-                .font(.caption).help(error)
+                .font(.caption)
+                .help(message)
+                .padding(.leading, indentation(row.depth))
             }
-            ForEach(children) { item in
-                DirectoryTreeBranch(url: item.url, isRoot: false, browser: browser, pane: pane,
-                                    currentDirectory: currentDirectory, reveal: reveal)
+        }
+        .onChange(of: order, initial: true) { _, order in
+            outline.refresh(showHidden: browser.settings.hidden, reader: order.reader)
+        }
+        .onChange(of: browser.settings.hidden) { _, hidden in outline.refresh(showHidden: hidden) }
+        .onChange(of: browser.library.volumeRevision) { _, _ in outline.refresh(showHidden: browser.settings.hidden) }
+        .onChange(of: browser.operations.revision) { _, _ in outline.refresh(showHidden: browser.settings.hidden) }
+        .onChange(of: pane?.directory, initial: true) { _, directory in
+            guard let directory else {
+                selectedPath = nil
+                pendingReveal = nil
+                revealRequest = nil
+                return
             }
-        } label: {
-            Button(action: navigate) {
+            outline.setExpanded(root.url, expanded: true, showHidden: browser.settings.hidden)
+            let rootParts = root.url.resolvingSymlinksInPath().pathComponents
+            let directoryParts = directory.resolvingSymlinksInPath().pathComponents
+            guard directoryParts.starts(with: rootParts) else { return }
+            let path = directoryParts.dropFirst(rootParts.count).reduce(root.url) { $0.appendingPathComponent($1) }.path
+            selectedPath = path
+            pendingReveal = path
+            advanceReveal()
+        }
+        .onChange(of: revision) { _, _ in advanceReveal() }
+        .task(id: revealRequest) {
+            guard let path = revealRequest else { return }
+            await Task.yield()
+            if !Task.isCancelled { reveal?(path) }
+        }
+    }
+
+    private var visibleRows: [Row] {
+        var rows: [Row] = []
+        func append(_ folder: FolderTreeRoot, depth: Int) {
+            rows.append(Row(folder: folder, depth: depth, kind: .folder))
+            let path = folder.url.path
+            guard outline.isExpanded(path) else { return }
+            if outline.isLoading(path) { rows.append(Row(folder: folder, depth: depth + 1, kind: .loading)) }
+            if let error = outline.error(for: path) { rows.append(Row(folder: folder, depth: depth + 1, kind: .error(error))) }
+            for child in outline.children(of: path) {
+                append(FolderTreeRoot(url: child.url), depth: depth + 1)
+            }
+        }
+        append(root, depth: 0)
+        return rows
+    }
+
+    private func indentation(_ depth: Int) -> CGFloat {
+        NavigationFolderIcon.side * CGFloat(depth)
+    }
+
+    private func advanceReveal() {
+        guard let target = pendingReveal else { return }
+        let targetParts = (target as NSString).pathComponents
+        var node = root.url
+        for component in targetParts.dropFirst(node.pathComponents.count) {
+            let path = node.path
+            outline.setExpanded(node, expanded: true, showHidden: browser.settings.hidden)
+            guard let next = outline.children(of: path).first(where: { $0.name == component }) else { return }
+            node = next.url
+        }
+        pendingReveal = nil
+        revealRequest = target
+    }
+}
+
+private struct FolderTreeRow: View {
+    let folder: FolderTreeRoot
+    let isRoot: Bool
+    let browser: Browser
+    let pane: Pane?
+    let selected: Bool
+    let expanded: Bool
+    let setExpanded: (Bool) -> Void
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
+        let url = folder.url
+        let name = folder.title ?? (url.path == "/" ? "/" : url.lastPathComponent)
+        HStack(spacing: 2) {
+            TreeDisclosureButton(name: name, expanded: expanded) { setExpanded(!expanded) }
+            Button {
+                if let pane {
+                    browser.activate(pane)
+                    if !selected || pane.hasSearch { browser.navigate(LocationReference(url), in: pane, focusFiles: false) }
+                } else {
+                    browser.go(url, startsBrowseRoot: true)
+                }
+            } label: {
                 Label {
-                    Text(title ?? (url.path == "/" ? "/" : url.lastPathComponent))
+                    Text(name)
                 } icon: {
                     NavigationFolderIcon(url: url, fileTheme: browser.selectedFileIconTheme,
-                                         personalized: isRoot, symbol: rootSymbol)
+                                         personalized: isRoot, symbol: folder.symbol)
                 }
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .background(selected ? theme.selectionColor() : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .background(selected ? theme.selectionColor() : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                .onDrag { NSItemProvider(object: url as NSURL) }
             }
             .buttonStyle(AppButtonStyle.plain)
             .focusable()
             .help(url.path)
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .onKeyPress(.rightArrow) { expanded = true; return .handled }
-            .onKeyPress(.leftArrow) { expanded = false; return .handled }
+            .onKeyPress(.rightArrow) { setExpanded(true); return .handled }
+            .onKeyPress(.leftArrow) { setExpanded(false); return .handled }
             .modifier(DirectoryNodeMenu(browser: browser, url: url, pane: pane))
         }
-        .id(url.path)
-        .padding(.vertical, 3).padding(.leading, 4)
-        .onAppear {
-            if expandsInitially { expanded = true }
-            watchDirectory()
-        }
-        .onChange(of: currentDirectory, initial: true) { _, directory in
-            if let directory, !selected,
-               directory.pathComponents.starts(with: url.resolvingSymlinksInPath().pathComponents) { expanded = true }
-        }
-        .task(id: selected) {
-            guard selected else { return }
-            await Task.yield()
-            if !Task.isCancelled { reveal?(url.path) }
-        }
-        .onDisappear { watcher = nil }
-        .onChange(of: expanded) { _, _ in watchDirectory() }
-        .task(id: Query(expanded: expanded, hidden: browser.settings.hidden, revision: revision,
-                        volumes: browser.library.volumeRevision, operations: browser.operations.revision)) {
-            guard expanded else { loading = false; return }
-            loading = children.isEmpty
-            let url = url
-            let hidden = browser.settings.hidden
-            let cancel = CancellationFlag()
-            let result = await withTaskCancellationHandler {
-                await Task.detached(priority: .userInitiated) {
-                    Result {
-                        let entries = try DirectoryReader.entries(in: url, showHidden: hidden, cancel: cancel,
-                                                                  includeDetailMetadata: false)
-                        return DirectorySort.name.order(entries.filter(\.browsable), ascending: true)
-                    }
-                }.value
-            } onCancel: {
-                cancel.cancel()
-            }
-            guard !Task.isCancelled else { return }
-            loading = false
-            switch result {
-            case .success(let entries):
-                children = entries
-                error = nil
-            case .failure(let problem):
-                children = []
-                error = problem.localizedDescription
-            }
-        }
+        .padding(.vertical, 3)
     }
+}
 
-    private func navigate() {
-        guard let pane else { browser.go(url, startsBrowseRoot: true); return }
-        browser.activate(pane)
-        if !selected || pane.hasSearch {
-            browser.navigate(LocationReference(url), in: pane, focusFiles: false)
+private struct TreeDisclosureButton: View {
+    let name: String
+    let expanded: Bool
+    let toggle: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+                .animation(.easeOut(duration: 0.12), value: expanded)
+                .frame(width: NavigationFolderIcon.side, height: NavigationFolderIcon.side)
+                .background {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(hovering ? Color.primary.opacity(0.12) : .clear)
+                }
+                .contentShape(Rectangle())
         }
-    }
-
-    private func watchDirectory() {
-        watcher = expanded ? DirectoryEvents(path: url.path) { revision += 1 } : nil
-    }
-
-    private struct Query: Equatable {
-        let expanded: Bool
-        let hidden: Bool
-        let revision: Int
-        let volumes: Int
-        let operations: Int
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel("\(expanded ? "折叠" : "展开") \(name)")
     }
 }
