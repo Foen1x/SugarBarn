@@ -26,7 +26,7 @@ enum SidebarSection: String, CaseIterable, Codable {
         switch self {
         case .home: "主页"
         case .quickAccess: "快速访问"
-        case .smartFolders: "智能文件夹"
+        case .smartFolders: "搜索结果集"
         case .libraries: "项目资料库"
         case .remote: "远程位置"
         case .directoryTree: "目录树"
@@ -84,7 +84,7 @@ struct Preferences: Codable {
         case recordsClipboardHistory, showsRecentFoldersDuringDrag, quickAccessOrder, hiddenQuickAccess
         case shortcuts, keys, terminalShortcut, actionSearchShortcut, externalDiffTool, hidden, extensions, checkboxes
         case appIcon, theme, fileIconTheme, detailColumns, cachesFolderSizes, hiddenSidebarSections, sidebarSectionOrder
-        case sidebarItemIcons
+        case sidebarItemIcons, showsDualBrowseRoot
     }
 
     var startup: Startup = .folder
@@ -95,6 +95,7 @@ struct Preferences: Codable {
     var collapsesSearchField: Bool?
     var recordsClipboardHistory: Bool?
     var showsRecentFoldersDuringDrag: Bool?
+    var showsDualBrowseRoot: Bool?
     var quickAccessOrder: [String]?
     var hiddenQuickAccess: Set<String>?
     var shortcuts: [String: ShortcutBinding]?
@@ -253,6 +254,7 @@ final class Library {
     @ObservationIgnored private var volumeObservers: [NSObjectProtocol] = []
 
     private init() {
+        SugarBarnStorage.migratePreferences()
         if var saved: Preferences = load("settings") {
             if saved.fileIconTheme == nil { saved.fileIconTheme = .system }
             if saved.startup == .home { saved.startup = .folder }
@@ -306,10 +308,10 @@ final class Library {
     func saveSmartFolder(_ folder: SmartFolder, replacing original: SmartFolder?) throws {
         if let original {
             guard let index = smartFolders.firstIndex(where: { $0.id == original.id }) else {
-                throw FileProblem("智能文件夹已在另一窗口移除。")
+                throw FileProblem("搜索结果集已在另一窗口移除。")
             }
             guard smartFolders[index] == original else {
-                throw FileProblem("智能文件夹已在另一窗口更新，请重新打开编辑。")
+                throw FileProblem("搜索结果集已在另一窗口更新，请重新打开编辑。")
             }
             smartFolders[index] = folder
         } else {

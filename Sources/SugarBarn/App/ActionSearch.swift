@@ -153,7 +153,7 @@ extension Browser {
         add("advancedSearch", "前往", .init(title: "高级搜索…", icon: "line.3.horizontal.decrease.circle",
                                            reason: pane.resourceLibraryID != nil ? "请选择实际目录" : pane.directory == nil ? "当前无可用目录" : nil) {
             self.editAdvancedSearch()
-        }, "智能文件夹 标签 内容", object: activePath)
+        }, "搜索结果集 已保存搜索 标签 内容", object: activePath)
         add("pairRemote", "前往", pairRemoteCommand(), "双窗格 SSH SFTP 目录配对")
         add("actionSearch", "视图", .init(title: "查找操作…", icon: "magnifyingglass") { self.showingActionSearch = true })
         add("previousTab", "文件", .init(title: "上一个标签", icon: "chevron.left") { self.cycleTab(-1) })

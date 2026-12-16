@@ -11,7 +11,7 @@ protocol FileInputSurface: AnyObject {
 
 @MainActor
 enum FileDragSelection {
-    static let stackType = "io.github.llmstudy.sugarbarn.stack-drag"
+    static let stackType = "app.tangorai.sugarbarn.stack-drag"
     static var references: [String: FileReference] = [:]
 
     static func writer(for url: URL) -> NSPasteboardItem {

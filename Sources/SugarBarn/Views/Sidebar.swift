@@ -46,7 +46,7 @@ struct Sidebar: View {
     private func panel(_ section: SidebarSection) -> some View {
         switch section {
         case .quickAccess: quickAccess
-        case .smartFolders: if !browser.library.smartFolders.isEmpty { smartFolders }
+        case .smartFolders: searchResultSets
         case .libraries: resourceLibraries
         case .remote: remoteLocations
         case .directoryTree: directoryTree
@@ -157,8 +157,14 @@ struct Sidebar: View {
     }
 
     @ViewBuilder
-    private var smartFolders: some View {
+    private var searchResultSets: some View {
         section(SidebarSection.smartFolders.title)
+        if browser.library.smartFolders.isEmpty {
+            let canCreate = browser.pane.directory != nil && browser.pane.resourceLibraryID == nil
+            row("新建搜索结果集…", icon: "plus", selected: false) { browser.editAdvancedSearch() }
+                .disabled(!canCreate)
+                .help(canCreate ? "在高级搜索中保存搜索条件" : "先打开要搜索的目录")
+        }
         ForEach(browser.library.smartFolders) { folder in
             row(folder.name, icon: "folder.badge.gearshape", selected: browser.pane.smartFolderID == folder.id,
                 detail: folder.root.availableURL == nil ? "离线 · \(folder.root.name)" : nil,
@@ -169,7 +175,7 @@ struct Sidebar: View {
             .modifier(KeyboardContextMenu {
                 commandMenu([
                     FileCommand(title: "编辑搜索条件…", icon: "pencil") { browser.editAdvancedSearch(folder) },
-                    FileCommand(title: "移除智能文件夹", icon: "minus.circle") {
+                    FileCommand(title: "移除搜索结果集", icon: "minus.circle") {
                         browser.library.smartFolders.removeAll { $0.id == folder.id }
                     }
                 ])

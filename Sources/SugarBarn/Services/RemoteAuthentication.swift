@@ -6,6 +6,7 @@ import Security
 @MainActor
 final class RemoteCredentials {
     static let shared = RemoteCredentials()
+    // Keep the service name so saved SSH credential IDs still resolve after a bundle ID change.
     private let service = "io.github.llmstudy.macosplorer.ssh"
     private var sessionPasswords: [UUID: (peer: SSHPeer, password: String)] = [:]
     private var sessionPassphrases: [UUID: (file: URL, passphrase: String)] = [:]

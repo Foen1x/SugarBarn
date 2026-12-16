@@ -4,7 +4,7 @@ set -euo pipefail
 mode="${1:-run}"
 configuration="${SUGARBARN_BUILD_CONFIGURATION:-debug}"
 app_name=SugarBarn
-bundle_id=io.github.llmstudy.macosplorer
+bundle_id=app.tangorai.sugarbarn
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 app="$root/dist/$app_name.app"
 contents="$app/Contents"
@@ -100,6 +100,15 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Folder</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.folder</string></array>
+    </dict>
+  </array>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>

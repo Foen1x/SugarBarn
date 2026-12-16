@@ -6,6 +6,30 @@ import XCTest
 final class ConfigurationBackupTests: XCTestCase {
     private let header = "format = \"sugarbarn-config\"\nschema_version = 1\n"
 
+    func testBundlePreferenceMigrationKeepsExistingValuesAndRunsOnlyOnce() {
+        let defaults = UserDefaults.standard
+        let previous = "app.tangorai.sugarbarn.test.previous.\(UUID())"
+        let current = "app.tangorai.sugarbarn.test.current.\(UUID())"
+        defer {
+            defaults.removePersistentDomain(forName: previous)
+            defaults.removePersistentDomain(forName: current)
+        }
+        let savedProxy = Data("proxy fixture".utf8)
+        defaults.setPersistentDomain(["settings": Data("old".utf8), "networkProxy": savedProxy], forName: previous)
+        let savedSettings = Data("new".utf8)
+        defaults.setPersistentDomain(["settings": savedSettings], forName: current)
+
+        SugarBarnStorage.migratePreferences(in: defaults, from: previous, to: current)
+        let migrated = defaults.persistentDomain(forName: current)
+        XCTAssertEqual(migrated?["settings"] as? Data, savedSettings)
+        XCTAssertEqual(migrated?["networkProxy"] as? Data, savedProxy)
+        XCTAssertEqual(defaults.persistentDomain(forName: previous)?["networkProxy"] as? Data, savedProxy)
+
+        defaults.setPersistentDomain(["networkProxy": Data("changed in the old app".utf8)], forName: previous)
+        SugarBarnStorage.migratePreferences(in: defaults, from: previous, to: current)
+        XCTAssertEqual(defaults.persistentDomain(forName: current)?["networkProxy"] as? Data, savedProxy)
+    }
+
     func testFullBackupRoundTripsEverySectionAndUsesStableEnumValues() throws {
         let folder = LocationReference(FileManager.default.temporaryDirectory)
         let connection = SSHConnection(name: "示例", source: .direct, host: "example.test", account: "user",
@@ -40,6 +64,7 @@ final class ConfigurationBackupTests: XCTestCase {
         original.general.startup = .workspace
         original.general.startupFolder = folder
         original.general.newTabLocation = .folder
+        original.general.showsDualBrowseRoot = true
         original.general.theme = .night
         original.general.detailColumns = [.created, .tags]
         original.general.shortcuts = ["clipboardHistory": ShortcutBinding("v", .control), "sort.name": .unassigned]
@@ -54,6 +79,7 @@ final class ConfigurationBackupTests: XCTestCase {
         let text = String(decoding: data, as: UTF8.self)
         XCTAssertTrue(text.contains("startup = \"workspace\""))
         XCTAssertTrue(text.contains("new_tab_location = \"folder\""))
+        XCTAssertTrue(text.contains("shows_dual_browse_root = true"))
         XCTAssertFalse(text.contains("credentialID"))
         XCTAssertFalse(text.contains(connection.credentialID!.uuidString))
 
@@ -64,6 +90,7 @@ final class ConfigurationBackupTests: XCTestCase {
         XCTAssertTrue(imported.includesLoginItem)
         XCTAssertEqual(restored.general.startup, .workspace)
         XCTAssertEqual(restored.general.startupFolder, folder)
+        XCTAssertEqual(restored.general.showsDualBrowseRoot, true)
         XCTAssertEqual(restored.general.detailColumns, original.general.detailColumns)
         XCTAssertEqual(restored.general.shortcuts, original.general.shortcuts)
         XCTAssertEqual(restored.general.sidebarItemIcons, original.general.sidebarItemIcons)
@@ -91,6 +118,7 @@ final class ConfigurationBackupTests: XCTestCase {
         var current = ConfigurationBackup()
         current.general.hidden = true
         current.general.theme = .night
+        current.general.showsDualBrowseRoot = true
         current.general.recordsClipboardHistory = false
         current.general.setSidebarIcon("folder", for: SidebarIconItem.quickAccessID("standard.house"), theme: .catppuccin)
         current.proxy = .init(enabled: true, host: "localhost", port: 8888)
@@ -107,6 +135,7 @@ final class ConfigurationBackupTests: XCTestCase {
         """, over: current)
         XCTAssertFalse(imported.configuration.general.hidden)
         XCTAssertEqual(imported.configuration.general.theme, .night)
+        XCTAssertEqual(imported.configuration.general.showsDualBrowseRoot, true)
         XCTAssertFalse(imported.configuration.general.clipboardHistoryEnabled)
         XCTAssertEqual(imported.configuration.general.sidebarItemIcons, current.general.sidebarItemIcons)
         XCTAssertTrue(imported.configuration.proxy.enabled)

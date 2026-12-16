@@ -5,6 +5,7 @@ import Security
 
 enum AppNetworkProxy {
     private static let key = "networkProxy"
+    // Keep the service name so imported proxy settings can still find their Keychain password.
     private static let service = "io.github.llmstudy.macosplorer.proxy"
     static let testURL = FileIconThemeDownloads.catalogURL
 

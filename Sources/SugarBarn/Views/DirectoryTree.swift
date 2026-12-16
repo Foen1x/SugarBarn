@@ -58,7 +58,8 @@ struct DualBrowseView<Details: View>: View {
     @ViewBuilder let details: () -> Details
 
     var body: some View {
-        let symbol = browser.library.standardDirectories.first { $0.1.path == root.path }?.2
+        let showsRoot = browser.settings.showsDualBrowseRoot ?? false
+        let symbol = showsRoot ? browser.library.standardDirectories.first { $0.1.path == root.path }?.2 : nil
         HSplitView {
             VStack(spacing: 0) {
                 sortMenu
@@ -66,8 +67,11 @@ struct DualBrowseView<Details: View>: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
+                            if !showsRoot, root.path != "/" {
+                                parentRow(root.deletingLastPathComponent())
+                            }
                             FolderTree(root: FolderTreeRoot(url: root, symbol: symbol), browser: browser, pane: pane,
-                                       order: pane.directoryTreeOrder, reveal: { proxy.scrollTo($0) })
+                                       order: pane.directoryTreeOrder, showsRoot: showsRoot, reveal: { proxy.scrollTo($0) })
                         }
                         .id(root.path)
                         .padding(6)
@@ -84,6 +88,31 @@ struct DualBrowseView<Details: View>: View {
                 .frame(minWidth: 150, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
         }
+    }
+
+    private func parentRow(_ parent: URL) -> some View {
+        let navigate = {
+            browser.activate(pane)
+            browser.navigate(LocationReference(parent), in: pane, focusFiles: false, startsBrowseRoot: true)
+        }
+        return Label {
+            Text("..")
+        } icon: {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: NavigationFolderIcon.side, height: NavigationFolderIcon.side)
+        }
+        .padding(.leading, NavigationFolderIcon.side + 2)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2, perform: navigate)
+        .focusable()
+        .onKeyPress(.return) { navigate(); return .handled }
+        .help("上级目录 · \(parent.path)")
+        .accessibilityLabel("上级目录")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { navigate() }
     }
 
     private var sortMenu: some View {
@@ -204,6 +233,7 @@ private struct FolderTree: View {
     let browser: Browser
     var pane: Pane?
     var order = DirectoryTreeOrder()
+    var showsRoot = true
     var reveal: ((String) -> Void)?
     @State private var outline = DirectoryOutline(reader: DirectoryTreeOrder().reader)
     @State private var selectedPath: String?
@@ -212,6 +242,7 @@ private struct FolderTree: View {
 
     private enum RowKind: Hashable {
         case folder
+        case hiddenRoot
         case loading
         case error(String)
     }
@@ -229,7 +260,7 @@ private struct FolderTree: View {
         ForEach(visibleRows) { row in
             switch row.kind {
             case .folder:
-                FolderTreeRow(folder: row.folder, isRoot: row.depth == 0, browser: browser, pane: pane,
+                FolderTreeRow(folder: row.folder, isRoot: row.folder.url == root.url, browser: browser, pane: pane,
                               selected: row.folder.url.path == selectedPath,
                               expanded: outline.isExpanded(row.folder.url.path)) { expanded in
                     pendingReveal = nil
@@ -237,6 +268,8 @@ private struct FolderTree: View {
                 }
                 .id(row.folder.url.path)
                 .padding(.leading, indentation(row.depth))
+            case .hiddenRoot:
+                Color.clear.frame(height: 1).accessibilityHidden(true)
             case .loading:
                 ProgressView().controlSize(.small)
                     .padding(4)
@@ -257,6 +290,9 @@ private struct FolderTree: View {
         .onChange(of: browser.settings.hidden) { _, hidden in outline.refresh(showHidden: hidden) }
         .onChange(of: browser.library.volumeRevision) { _, _ in outline.refresh(showHidden: browser.settings.hidden) }
         .onChange(of: browser.operations.revision) { _, _ in outline.refresh(showHidden: browser.settings.hidden) }
+        .onChange(of: showsRoot) { _, showsRoot in
+            if !showsRoot { outline.setExpanded(root.url, expanded: true, showHidden: browser.settings.hidden) }
+        }
         .onChange(of: pane?.directory, initial: true) { _, directory in
             guard let directory else {
                 selectedPath = nil
@@ -275,7 +311,7 @@ private struct FolderTree: View {
         }
         .onChange(of: revision) { _, _ in advanceReveal() }
         .task(id: revealRequest) {
-            guard let path = revealRequest else { return }
+            guard let path = revealRequest, showsRoot || path != root.url.path else { return }
             await Task.yield()
             if !Task.isCancelled { reveal?(path) }
         }
@@ -283,17 +319,19 @@ private struct FolderTree: View {
 
     private var visibleRows: [Row] {
         var rows: [Row] = []
-        func append(_ folder: FolderTreeRoot, depth: Int) {
-            rows.append(Row(folder: folder, depth: depth, kind: .folder))
+        func append(_ folder: FolderTreeRoot, depth: Int, showFolder: Bool = true) {
+            // Keep the tree's lifecycle active while the invisible root has no loaded children.
+            rows.append(Row(folder: folder, depth: depth, kind: showFolder ? .folder : .hiddenRoot))
             let path = folder.url.path
             guard outline.isExpanded(path) else { return }
-            if outline.isLoading(path) { rows.append(Row(folder: folder, depth: depth + 1, kind: .loading)) }
-            if let error = outline.error(for: path) { rows.append(Row(folder: folder, depth: depth + 1, kind: .error(error))) }
+            let childDepth = showFolder ? depth + 1 : depth
+            if outline.isLoading(path) { rows.append(Row(folder: folder, depth: childDepth, kind: .loading)) }
+            if let error = outline.error(for: path) { rows.append(Row(folder: folder, depth: childDepth, kind: .error(error))) }
             for child in outline.children(of: path) {
-                append(FolderTreeRoot(url: child.url), depth: depth + 1)
+                append(FolderTreeRoot(url: child.url), depth: childDepth)
             }
         }
-        append(root, depth: 0)
+        append(root, depth: 0, showFolder: showsRoot)
         return rows
     }
 

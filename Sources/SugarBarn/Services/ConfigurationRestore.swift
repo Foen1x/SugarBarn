@@ -118,7 +118,7 @@ extension ConfigurationBackup {
         if fields.contains(.remoteMappings) { try validateIDs(remoteMappings, label: "远程映射") }
         if fields.contains(.remoteActions) { try validateIDs(remoteActions, label: "远程动作") }
         if fields.contains(.resourceLibraries) { try validateIDs(resourceLibraries, label: "项目资料库") }
-        if fields.contains(.smartFolders) { try validateIDs(smartFolders, label: "智能文件夹") }
+        if fields.contains(.smartFolders) { try validateIDs(smartFolders, label: "搜索结果集") }
         if fields.contains(.archivePresets) { try validateIDs(archivePresets, label: "压缩预设") }
         if fields.contains(.namedWorkspaces) { try validateIDs(namedWorkspaces, label: "命名工作区") }
         for workspace in namedWorkspaces where fields.contains(.namedWorkspaces) {

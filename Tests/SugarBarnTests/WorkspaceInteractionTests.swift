@@ -5,6 +5,40 @@ import XCTest
 
 final class WorkspaceInteractionTests: XCTestCase {
     @MainActor
+    func testExternalFileBrowserRequestsOpenFoldersAndRevealFilesTogether() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = root.appendingPathComponent("Folder", isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let first = root.appendingPathComponent("first.txt")
+        let second = root.appendingPathComponent("second.txt")
+        try Data().write(to: first)
+        try Data().write(to: second)
+        let listed = try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let listedFirst = try XCTUnwrap(listed.first { $0.lastPathComponent == first.lastPathComponent })
+        let listedSecond = try XCTUnwrap(listed.first { $0.lastPathComponent == second.lastPathComponent })
+        let listedFolder = try XCTUnwrap(listed.first { $0.lastPathComponent == folder.lastPathComponent })
+        let listedRoot = listedFolder.deletingLastPathComponent()
+
+        let targets = FileBrowserRequests.destinations(for: [first, folder, second], reveal: false)
+        XCTAssertEqual(targets.map(\.directory.path), [listedRoot.path, listedFolder.path])
+        XCTAssertEqual(targets.map(\.selection), [[listedFirst.path, listedSecond.path], []])
+
+        let reveal = FileBrowserRequests.destinations(for: [folder, first], reveal: true)
+        XCTAssertEqual(reveal.map(\.directory.path), [listedRoot.path])
+        XCTAssertEqual(reveal.map(\.selection), [[listedFolder.path, listedFirst.path]])
+
+        let alias = root.appendingPathComponent("Alias")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: folder)
+        let inside = folder.appendingPathComponent("Inside.txt")
+        try Data().write(to: inside)
+        let throughAlias = FileBrowserRequests.destinations(for: [alias.appendingPathComponent("Inside.txt")], reveal: true)
+        XCTAssertEqual(throughAlias.map(\.directory.path), [listedFolder.path])
+        XCTAssertEqual(throughAlias.map(\.selection), [[listedFolder.appendingPathComponent(inside.lastPathComponent).path]])
+    }
+
+    @MainActor
     func testFileTreeSortsEachLevelAndSidebarSelectionReanchorsDualBrowse() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

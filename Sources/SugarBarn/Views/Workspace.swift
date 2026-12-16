@@ -399,7 +399,7 @@ private struct PaneContainer: View {
                             Text(root.path).lineLimit(1).truncationMode(.middle)
                                 .foregroundStyle(.secondary).help(AdvancedSearch.scopeDescription)
                         }
-                        Button("条件…") { browser.editAdvancedSearch(in: pane) }.buttonStyle(AppButtonStyle.link)
+                        Button("条件与保存…") { browser.editAdvancedSearch(in: pane) }.buttonStyle(AppButtonStyle.link)
                     } else {
                         Text(pane.isSearch ? "递归搜索 · \(pane.rows.count) 项" : "筛选本层 · \(pane.rows.count) 项")
                     }
@@ -589,7 +589,11 @@ private struct WindowLifecycle: NSViewRepresentable {
             observer = nil
             keyMonitor = nil
             if let window {
-                browser?.window = window
+                window.tabbingMode = .disallowed
+                if let browser {
+                    browser.window = window
+                    FileBrowserRequests.shared.attach(window, browser: browser, openWindow: openWindow)
+                }
                 keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown, .swipe]) { [weak self, weak window] event in
                     guard let self, let window, let browser = self.browser,
                           window.isKeyWindow, (event.window ?? NSApp.keyWindow) === window,
@@ -609,7 +613,8 @@ private struct WindowLifecycle: NSViewRepresentable {
                     }
                 }
                 observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
-                    [weak self] _ in MainActor.assumeIsolated {
+                    [weak self, weak window] _ in MainActor.assumeIsolated {
+                        if let window { FileBrowserRequests.shared.detach(window) }
                         self?.browser?.saveWorkspace()
                         self?.browser?.closeAllTerminals()
                     }

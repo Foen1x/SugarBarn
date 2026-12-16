@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import FileCore
 import SwiftUI
 import ServiceManagement
@@ -22,6 +23,18 @@ struct SugarBarnApp: App {
 
 @MainActor
 final class SugarBarnAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSWindow.allowsAutomaticWindowTabbing = false
+        NSAppleEventManager.shared().setEventHandler(
+            FileBrowserRequests.shared, andSelector: #selector(FileBrowserRequests.reveal(_:reply:)),
+            forEventClass: AEEventClass(kAEMiscStandards), andEventID: AEEventID(kAEMakeObjectsVisible)
+        )
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        FileBrowserRequests.shared.enqueue(urls)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Library.shared.settings.selectedAppIcon.apply()
         Library.shared.settings.selectedTheme.applyAppearance()
@@ -334,6 +347,8 @@ struct PreferencesView: View {
                 .help("后台标签到期后进入休眠，点回标签即可恢复")
                 PreferencesSeparator()
                 LoginLaunchToggle()
+                PreferencesSeparator()
+                DefaultFileBrowserToggle()
                 if library.settings.newTabLocation == .folder {
                     PreferencesSeparator()
                     LabeledContent("新标签默认目录") {
@@ -347,6 +362,12 @@ struct PreferencesView: View {
                         .settingsShortcut(.chooseNewTabFolder)
                     }
                 }
+                PreferencesSeparator()
+                Toggle("目录浏览显示当前目录", isOn: Binding(
+                    get: { library.settings.showsDualBrowseRoot ?? false },
+                    set: { library.settings.showsDualBrowseRoot = $0 }
+                ))
+                .toggleStyle(.switch)
                 PreferencesSeparator()
                 Toggle("显示隐藏项", isOn: $library.settings.hidden)
                 PreferencesSeparator()
@@ -494,6 +515,30 @@ private struct LoginLaunchToggle: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             status = SMAppService.mainApp.status
+        }
+    }
+}
+
+private struct DefaultFileBrowserToggle: View {
+    @State private var enabled = DefaultFileBrowser.isEnabled
+    @State private var issue: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("设为默认文件浏览器", isOn: Binding(get: { enabled }, set: { value in
+                do {
+                    try DefaultFileBrowser.setEnabled(value)
+                    issue = nil
+                } catch { issue = error.localizedDescription }
+                enabled = DefaultFileBrowser.isEnabled
+            }))
+            .toggleStyle(.switch)
+            .help("让支持系统文件定位的应用通过 SugarBarn 显示项目。修改后请重新打开这些应用。")
+            if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
+        }
+        .onAppear { enabled = DefaultFileBrowser.isEnabled }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            enabled = DefaultFileBrowser.isEnabled
         }
     }
 }

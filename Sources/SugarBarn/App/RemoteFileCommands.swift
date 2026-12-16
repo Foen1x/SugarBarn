@@ -11,7 +11,7 @@ struct RemoteDrag: Codable, Transferable {
     var peer: SSHPeer? = nil
     var mappingRoot: RemotePath? = nil
 
-    static let type = UTType(exportedAs: "io.github.llmstudy.macosplorer.remote-files")
+    static let type = UTType(exportedAs: "app.tangorai.sugarbarn.remote-files")
     static let pasteboardType = NSPasteboard.PasteboardType(type.identifier)
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: type)

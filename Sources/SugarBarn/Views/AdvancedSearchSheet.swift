@@ -37,7 +37,7 @@ struct AdvancedSearchSheet: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     @State private var criteria: AdvancedSearch
-    @State private var folderName: String
+    @State private var resultSetName: String
     @State private var minimum: String
     @State private var maximum: String
     @State private var since: Date
@@ -50,7 +50,7 @@ struct AdvancedSearchSheet: View {
         self.request = request
         let criteria = request.criteria
         _criteria = State(initialValue: criteria)
-        _folderName = State(initialValue: request.saved?.name ?? "")
+        _resultSetName = State(initialValue: request.saved?.name ?? "")
         _minimum = State(initialValue: criteria.minimumSize.map(String.init) ?? "")
         _maximum = State(initialValue: criteria.maximumSize.map(String.init) ?? "")
         _since = State(initialValue: criteria.modifiedFrom ?? .now)
@@ -74,7 +74,7 @@ struct AdvancedSearchSheet: View {
         return result
     }
 
-    private var savedName: String { folderName.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var savedName: String { resultSetName.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -83,6 +83,8 @@ struct AdvancedSearchSheet: View {
             Text(AdvancedSearch.scopeDescription).font(.caption).foregroundStyle(.secondary)
             Form {
                 TextField("名称包含", text: $criteria.name)
+                TextField("内容包含", text: $criteria.content, prompt: Text("输入正文关键词（可选）"))
+                Text(AdvancedSearch.contentDescription).font(.caption).foregroundStyle(.secondary)
                 Picker("类型", selection: $criteria.kind) {
                     ForEach(AdvancedSearch.Kind.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -98,10 +100,8 @@ struct AdvancedSearchSheet: View {
                     DatePicker("结束日", selection: $until, displayedComponents: .date).labelsHidden().disabled(!useUntil)
                 }
                 TextField("Finder 标签", text: $criteria.tag)
-                TextField("内容包含", text: $criteria.content)
-                Text(AdvancedSearch.contentDescription).font(.caption).foregroundStyle(.secondary)
                 PreferencesSeparator()
-                TextField("智能文件夹名称", text: $folderName)
+                TextField("搜索结果集名称", text: $resultSetName, prompt: Text("填写名称后可保存到侧栏"))
             }
             .formStyle(.columns)
             .scrollContentBackground(theme == .standard ? .automatic : .hidden)
@@ -111,9 +111,9 @@ struct AdvancedSearchSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(request.saved == nil ? "保存智能文件夹并搜索" : "更新智能文件夹并搜索") { search(save: true) }
+                Button(request.saved == nil ? "保存搜索结果集" : "更新搜索结果集") { search(save: true) }
                     .disabled(validated == nil || savedName.isEmpty)
-                Button("搜索") { search(save: false) }.keyboardShortcut(.defaultAction)
+                Button("仅搜索") { search(save: false) }.keyboardShortcut(.defaultAction)
                     .disabled(validated == nil)
             }
         }
@@ -129,7 +129,7 @@ struct AdvancedSearchSheet: View {
             do {
                 try browser.library.saveSmartFolder(folder, replacing: request.saved)
             } catch {
-                showError("无法保存智能文件夹", error.localizedDescription)
+                showError("无法保存搜索结果集", error.localizedDescription)
                 return
             }
             browser.openSmartFolder(folder, in: request.pane)
