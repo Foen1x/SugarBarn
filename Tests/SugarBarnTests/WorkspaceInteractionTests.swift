@@ -5,6 +5,28 @@ import XCTest
 
 final class WorkspaceInteractionTests: XCTestCase {
     @MainActor
+    func testClosingLastTabLeavesABrowserTabInTheSameWindow() throws {
+        _ = NSApplication.shared
+        let browser = Browser()
+        let savedWorkspace = browser.library.workspace
+        defer { browser.library.workspace = savedWorkspace }
+        let onlyTab = BrowserTab(nil, hidden: false)
+        browser.tabs = [onlyTab]
+        browser.activeID = onlyTab.id
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        browser.window = window
+        defer { window.close() }
+
+        browser.closeTab(onlyTab)
+
+        XCTAssertTrue(browser.window === window)
+        XCTAssertEqual(browser.tabs.count, 1)
+        XCTAssertNotEqual(browser.activeID, onlyTab.id)
+        XCTAssertEqual(browser.tab.left.location, browser.defaultLocation)
+    }
+
+    @MainActor
     func testExternalFileBrowserRequestsOpenFoldersAndRevealFilesTogether() throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -169,7 +191,7 @@ final class WorkspaceInteractionTests: XCTestCase {
         let first = try XCTUnwrap(original.left.rows.first)
         original.left.select(paths: [first.id])
         original.left.setGrouping(.type)
-        original.left.offsets[.details] = CGPoint(x: 0, y: 120)
+        original.left.offsets[original.left.surfaceLayout] = CGPoint(x: 0, y: 120)
 
         browser.activateTab(next)
         let hiddenSince = try XCTUnwrap(original.inactiveSince)
@@ -189,7 +211,7 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertEqual(original.left.rows.map(\.name), ["first.txt", "second.txt"])
         XCTAssertEqual(original.left.selection, [first.id])
         XCTAssertEqual(original.left.grouping, .type)
-        XCTAssertEqual(original.left.offsets[.details]?.y, 120)
+        XCTAssertEqual(original.left.offsets[original.left.surfaceLayout]?.y, 120)
     }
 
     @MainActor

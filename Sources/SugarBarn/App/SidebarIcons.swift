@@ -9,6 +9,7 @@ struct SidebarIconItem: Identifiable {
     var personalized = true
 
     static func quickAccessID(_ id: String) -> String { "quickAccess." + id }
+    static func finderFavoriteID(_ id: String) -> String { "finderFavorite." + id }
 }
 
 extension QuickAccessItem {
@@ -21,6 +22,12 @@ extension QuickAccessItem {
 extension SmartFolder {
     var sidebarIconItem: SidebarIconItem {
         SidebarIconItem(id: "smartFolder." + id.uuidString, name: name, symbol: "folder.badge.gearshape")
+    }
+}
+
+extension FinderFavorite {
+    var sidebarIconItem: SidebarIconItem {
+        SidebarIconItem(id: SidebarIconItem.finderFavoriteID(id), name: name, symbol: "folder", folder: url)
     }
 }
 
@@ -142,6 +149,7 @@ extension Library {
     func sidebarIconItems(in section: SidebarSection) -> [SidebarIconItem] {
         switch section {
         case .quickAccess: quickAccessItems.map(\.sidebarIconItem)
+        case .finderFavorites: FinderFavorites.shared.items.map(\.sidebarIconItem)
         case .smartFolders: smartFolders.map(\.sidebarIconItem)
         case .libraries: resourceLibraries.map(\.sidebarIconItem)
         case .remote: remoteMappings.map(\.sidebarIconItem)

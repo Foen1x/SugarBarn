@@ -232,8 +232,9 @@ extension Library {
         let file = ["open", "preview", "rename", "folder", "text", "copy", "cut", "paste", "collect", "compress", "extract",
                     "share", "copyAcross", "moveAcross", "compare", "directorySync", "diskSurvey", "gitStatus", "externalDiff",
                     "checksum", "trash", "path", "info", "conditionalSelect", "undo", "selectAll"]
-        let tabs = ["newTab", "closeTab", "duplicateTab", "windowTab", "closeOthers", "previousTab", "nextTab", "newLibrary", "workspaces"]
-        let view = ["dualBrowse", "directoryTree", "list", "icons", "columns", "hidden", "extensions", "checkboxes", "split", "switchPane", "stack", "inspector",
+        let tabs = ["newTab", "closeTab", "duplicateTab", "closeOthers", "previousTab", "nextTab", "newLibrary", "workspaces"]
+        let view = ["dualBrowse", "list", "directoryTree", "columns", "detailLayout", "compactList", "icons", "thumbnails", "slideshow",
+                    "hidden", "extensions", "checkboxes", "split", "switchPane", "stack", "inspector",
                     "workspaceModules", "previewModule", "terminal", "tasks", "clipboardHistory", "editMenus", "editToolbar", "actionSearch", "contextMenu"]
         let navigation = ["recentFiles", "back", "forward", "parent", "address", "currentPath", "addressLeaf", "search", "advancedSearch",
                           "clearSearch", "pairRemote", "systemTerminal", "focusSidebar", "focusFiles", "refresh", "pin", "addQuickAccess"]
@@ -303,7 +304,7 @@ extension Library {
 }
 
 extension Browser {
-    func performShortcut(_ event: NSEvent, responder: NSResponder?, openWindow: OpenWindowAction) -> Bool {
+    func performShortcut(_ event: NSEvent, responder: NSResponder?) -> Bool {
         guard let key = ShortcutBinding(event: event), key.isAssignable else { return false }
         let inTerminal = responder is DroppableTerminalView
         let fileInput = responder is FileInputSurface || (pane.remoteLocation != nil && responder is NSTableView)
@@ -320,7 +321,7 @@ extension Browser {
                 actions.showKeyboardMenu()
                 return true
             }
-            guard let command = shortcutCommand(id, openWindow: openWindow), command.enabled else { continue }
+            guard let command = shortcutCommand(id), command.enabled else { continue }
             if !event.isARepeat || ["back", "forward", "parent", "previousTab", "nextTab"].contains(id) {
                 command.perform()
             }
@@ -329,7 +330,7 @@ extension Browser {
         return false
     }
 
-    private func shortcutCommand(_ id: String, openWindow: OpenWindowAction) -> FileCommand? {
+    private func shortcutCommand(_ id: String) -> FileCommand? {
         if id.hasPrefix("context.") {
             let key = String(id.dropFirst("context.".count))
             let parts: MenuParts
@@ -342,9 +343,9 @@ extension Browser {
         }
         if MenuObject.column.catalog.contains(id) { return columnMenu(pane).all.first { $0.key == id } }
         if id.hasPrefix("workspace.") || id.hasPrefix("remoteAction.") {
-            return searchableActions(openWindow: openWindow).first(where: { $0.id == id })?.command
+            return searchableActions().first(where: { $0.id == id })?.command
         }
-        if let command = tabCommands(tab, open: openWindow).all.first(where: { $0.key == id && id != "closeTab" }) { return command }
+        if let command = tabCommands(tab).all.first(where: { $0.key == id && id != "closeTab" }) { return command }
         return searchableActions(includeContext: false).first(where: { $0.id == id })?.command
     }
 }

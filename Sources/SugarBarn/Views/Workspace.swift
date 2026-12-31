@@ -8,7 +8,6 @@ private final class WorkspaceBrowser: ObservableObject {
 }
 
 struct Workspace: View {
-    let movedTab: UUID?
     @StateObject private var model = WorkspaceBrowser()
     @Environment(\.openWindow) private var openWindow
     @Environment(\.appTheme) private var theme
@@ -22,7 +21,9 @@ struct Workspace: View {
         let fileArea = left + (right ?? 0)
         let side = sideModules.isEmpty ? 0.0 : 227.0
         let bottom = Double(bottomModules.count) * 180 + 4
-        return max(455, fileArea + side, bottom)
+        let toolbar = browser.library.effectiveToolbar(workspaceID: browser.workspaceID)
+        let toolbarWidth = toolbar.minimumWidthForLayoutGroups + 18
+        return max(455, toolbarWidth, fileArea + side, bottom)
     }
 
     private var windowMinimumHeight: CGFloat {
@@ -31,7 +32,7 @@ struct Workspace: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            tabBar
+            WorkspaceTabBar(browser: browser)
             Divider()
             workspaceContent
         }
@@ -45,7 +46,6 @@ struct Workspace: View {
             RemoteSessions.shared.start()
             RemoteSessions.shared.restoreWorkspace(browser.workspaceID)
         }
-        .task(id: movedTab) { browser.acceptMovedTab(movedTab) }
         .onChange(of: browser.library.remoteMappings) { previous, current in
             browser.refreshRemoteRoots(from: previous, to: current)
         }
@@ -56,7 +56,6 @@ struct Workspace: View {
         }
         .onChange(of: browser.settings.hidden) { _, _ in browser.updateHidden() }
         .onChange(of: browser.settings.tabCacheLifetime) { _, _ in browser.scheduleTabExpiry() }
-        .onChange(of: browser.operations.revision) { _, _ in browser.refreshAll() }
         .background(WindowLifecycle(browser: browser, openWindow: openWindow))
         .inspector(isPresented: Binding(get: { browser.showingInspector }, set: { browser.showingInspector = $0 })) {
             MetadataInspector(browser: browser)
@@ -125,76 +124,6 @@ struct Workspace: View {
         }
     }
 
-    private var tabBar: some View {
-        HStack(spacing: 5) {
-            Text("SugarBarn")
-                .font(.callout.weight(.semibold))
-                .fixedSize()
-                .padding(.leading, 74)
-                .padding(.trailing, 8)
-                .frame(maxHeight: .infinity)
-                .overlay { WindowDragRegion(onDoubleClick: browser.toggleWindowMaximized).accessibilityHidden(true) }
-            GeometryReader { bounds in
-                let usedWidth = browser.tabs.reduce(CGFloat.zero) { $0 + tabLabelWidth($1) + 42 } - 4
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 0) {
-                            HStack(spacing: 4) {
-                                ForEach(browser.tabs) { tab in tabItem(tab).id(tab.id) }
-                            }
-                            if bounds.size.width > usedWidth {
-                                WindowDragRegion(onDoubleClick: browser.toggleWindowMaximized)
-                                    .frame(width: bounds.size.width - usedWidth, height: 32)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                    }
-                    .scrollIndicators(.hidden)
-                    .onChange(of: browser.activeID, initial: true) { _, id in proxy.scrollTo(id) }
-                }
-            }
-            Button("新建标签", systemImage: "plus") { browser.newTab() }
-                .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless)
-                .help("新建标签 \(browser.settings.shortcut(for: "newTab").label)")
-        }
-        .padding(.trailing, 10).frame(height: 32)
-        .background(theme.chromeBackground)
-    }
-
-    private func tabLabelWidth(_ tab: BrowserTab) -> CGFloat {
-        min(150, max(58, CGFloat(tab.label.count) * 9 + 24))
-    }
-
-    private func tabItem(_ tab: BrowserTab) -> some View {
-        HStack(spacing: 4) {
-            TabDropTarget(browser: browser, tab: tab, sleeping: tab.isSleeping).frame(width: tabLabelWidth(tab), height: 20)
-            Button("关闭 \(tab.label)", systemImage: "xmark") { browser.closeTab(tab) }
-                .labelStyle(.iconOnly)
-                .buttonStyle(TabCloseStyle())
-                .help("关闭标签")
-        }
-        .padding(.vertical, 2).padding(.leading, 8).padding(.trailing, 2)
-        .background(tab.id == browser.activeID ? theme.selectionColor(fallbackOpacity: 0.14) : theme.controlColor.opacity(0.6),
-                    in: RoundedRectangle(cornerRadius: 5))
-        .modifier(KeyboardContextMenu { browser.configuredMenu(.tab, defaults: browser.tabCommands(tab, open: openWindow)) })
-    }
-
-    private struct TabCloseStyle: ButtonStyle {
-        @Environment(\.appTheme) private var theme
-        @State private var hovering = false
-
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(theme.palette == nil && !hovering ? .secondary : theme.buttonColor)
-                .frame(width: 24, height: 24)
-                .background(theme.buttonColor.opacity(configuration.isPressed ? 0.15 : hovering ? 0.08 : 0),
-                            in: RoundedRectangle(cornerRadius: 5))
-                .contentShape(Rectangle())
-                .onHover { hovering = $0 }
-        }
-    }
-
     @ViewBuilder
     private var fileArea: some View {
         if browser.tab.split, let right = browser.tab.right {
@@ -251,30 +180,8 @@ struct Workspace: View {
     }
 }
 
-private struct WindowDragRegion: NSViewRepresentable {
-    let onDoubleClick: () -> Void
-
-    func makeNSView(context: Context) -> DragView { DragView() }
-
-    func updateNSView(_ nsView: DragView, context: Context) {
-        nsView.onDoubleClick = onDoubleClick
-    }
-
-    final class DragView: NSView {
-        var onDoubleClick: (() -> Void)?
-
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-        override func mouseDown(with event: NSEvent) {
-            if event.clickCount == 2 { onDoubleClick?() }
-            else { window?.performDrag(with: event) }
-        }
-    }
-}
-
 private struct WorkspaceSheets: ViewModifier {
     @Bindable var browser: Browser
-    @Environment(\.openWindow) private var openWindow
 
     func body(content: Content) -> some View {
         let common = content
@@ -283,6 +190,7 @@ private struct WorkspaceSheets: ViewModifier {
                 ClipboardHistoryPanel(windowSize: browser.window?.contentView?.bounds.size ?? CGSize(width: 1140, height: 720))
             }
             .sheet(item: $browser.info) { InformationPanel(browser: browser, entry: $0) }
+            .sheet(item: $browser.openApplicationRequest) { OpenApplicationSheet(browser: browser, request: $0) }
         let searchAndRename = common
             .sheet(item: $browser.batchRename) { BatchRenameSheet(browser: browser, request: $0) }
             .sheet(item: $browser.advancedSearchRequest) { AdvancedSearchSheet(browser: browser, request: $0) }
@@ -315,8 +223,20 @@ private struct WorkspaceSheets: ViewModifier {
         return withToolbarEditor.sheet(item: $browser.resourceLibraryDraft) {
             ResourceLibrarySheet(browser: browser, edit: $0)
         }
-        .sheet(isPresented: $browser.showingActionSearch, onDismiss: { browser.finishActionSearch(openWindow: openWindow) }) {
+        .sheet(isPresented: $browser.showingActionSearch, onDismiss: browser.finishActionSearch) {
             ActionSearchSheet(browser: browser)
+        }
+    }
+}
+
+extension Pane {
+    var minimumListWidth: CGFloat {
+        guard remoteLocation == nil, !isHome else { return 150 }
+        switch effectiveListLayout {
+        case .details, .icons: return 150
+        case .list: return 244
+        case .thumbnails: return max(285, thumbnailScale.side + 64)
+        case .slideshow: return 301
         }
     }
 }
@@ -328,7 +248,8 @@ private struct PaneContainer: View {
     @Environment(\.appTheme) private var theme
 
     static func minimumWidth(for pane: Pane) -> CGFloat {
-        pane.showsDualBrowse ? DualBrowseView<EmptyView>.minimumWidth : 180
+        let listing = pane.minimumListWidth
+        return pane.showsDualBrowse ? 126 + listing : max(180, listing)
     }
 
     private var active: Bool { browser.pane.id == pane.id }
@@ -410,21 +331,86 @@ private struct PaneContainer: View {
                 }.font(.caption).padding(.horizontal, 9).frame(height: 26)
                 Divider()
             }
-            if pane.viewMode == .icons, browser.settings.checkboxes {
+            if (pane.effectiveListLayout.usesGrid || pane.effectiveListLayout == .slideshow), browser.settings.checkboxes {
                 HStack {
                     let all = Set(pane.rows.map(\.id))
                     let count = pane.selection.intersection(all).count
                     Button(count == 0 ? "☐ 选择可见项目" : count == all.count ? "☑ 取消全选" : "⊟ 选择全部可见项目") {
+                        browser.activate(pane)
                         if count != 0 && count == all.count { pane.selection.subtract(all) }
                         else { pane.selection.formUnion(all) }
                     }.buttonStyle(AppButtonStyle.borderless).disabled(all.isEmpty).accessibilityLabel("已选 \(count) 个可见项目")
                     Spacer()
                 }.font(.caption).padding(.horizontal, 9)
             }
+            if pane.effectiveListLayout == .thumbnails {
+                thumbnailToolbar
+            }
+            if pane.effectiveListLayout == .slideshow {
+                HSplitView {
+                    fileRows.frame(minWidth: 180, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                    slideshowPreview.frame(minWidth: 150, maxWidth: .infinity, maxHeight: .infinity)
+                        .layoutPriority(1)
+                }
+            } else {
+                fileRows
+            }
+        }
+    }
+
+    private var thumbnailToolbar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "photo")
+            Slider(value: Binding(
+                get: { Double(ThumbnailScale.allCases.firstIndex(of: pane.thumbnailScale) ?? 1) },
+                set: { value in
+                    let index = min(ThumbnailScale.allCases.count - 1, max(0, Int(value.rounded())))
+                    setThumbnailScale(ThumbnailScale.allCases[index])
+                }
+            ), in: 0...3, step: 1)
+            .frame(width: 110)
+            .accessibilityLabel("缩略图大小")
+            .accessibilityValue("\(pane.thumbnailScale.rawValue)x")
+            ForEach(ThumbnailScale.allCases, id: \.self) { scale in
+                Button("\(scale.rawValue)x") {
+                    setThumbnailScale(scale)
+                }
+                .buttonStyle(AppButtonStyle.plain)
+                .padding(3)
+                .background(pane.thumbnailScale == scale ? theme.selectionColor() : .clear, in: RoundedRectangle(cornerRadius: 4))
+                .accessibilityAddTraits(pane.thumbnailScale == scale ? .isSelected : [])
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(.regularMaterial, in: Capsule())
+        .overlay { Capsule().strokeBorder(theme.borderColor.opacity(0.65)) }
+        .padding(6)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func setThumbnailScale(_ scale: ThumbnailScale) {
+        browser.activate(pane)
+        guard pane.thumbnailScale != scale else { return }
+        pane.thumbnailScale = scale
+        browser.saveWorkspace()
+    }
+
+    @ViewBuilder
+    private var slideshowPreview: some View {
+        if let file = pane.selected.first, !file.browsable, !file.isLink {
+            InlineWorkspacePreview(url: file.url, revision: pane.contentVersion(for: file))
+        } else {
+            ContentUnavailableView("选择要预览的文件", systemImage: "eye").font(.caption)
+        }
+    }
+
+    private var fileRows: some View {
             ZStack {
                 FileSurface(browser: browser, pane: pane, entries: pane.rows, selection: pane.selection,
                             extensions: browser.settings.extensions, checkboxes: browser.settings.checkboxes,
-                            search: pane.showsSource, sort: pane.sort, ascending: pane.ascending, visibleColumns: pane.visibleColumns,
+                            search: pane.showsSource, sort: pane.sort, ascending: pane.ascending,
+                            visibleColumns: pane.effectiveListLayout == .slideshow ? [] : pane.visibleColumns,
                             sortColumn: pane.sortColumn,
                             sortsByRecentAccess: pane.sortsByRecentAccess,
                             columnWidths: pane.columnWidths,
@@ -432,14 +418,27 @@ private struct PaneContainer: View {
                             renameRequest: pane.renameRequest, focusRequest: pane.focusRequest,
                             revealSelection: pane.revealSelection, scrollRequest: pane.scrollRequest,
                             marked: FileClipboard.shared.cutPaths,
-                            folderSizesEnabled: browser.settings.cachesFolderSizes == true, listingRevision: pane.listingRevision,
+                            folderSizesEnabled: browser.settings.cachesFolderSizes == true,
+                            contentRevisions: pane.fileContentRevisions, attributeRevisions: pane.fileAttributeRevisions,
                             rowsRevision: pane.rowsRevision, rowIndexes: pane.presentation.indexes,
                             treeRows: pane.presentation.treeRows,
-                            treeUpdate: pane.presentation.treeUpdate,
+                            treeUpdate: pane.presentation.treeUpdate, rowDifference: pane.presentation.rowDifference,
                             fileIconTheme: browser.selectedFileIconTheme,
-                            fileIconThemeRevision: FileIconThemeStore.shared.revision)
-                    .id(SurfaceIdentifier(pane: pane.id, mode: pane.viewMode))
-                if let message = pane.message, pane.rows.isEmpty {
+                            fileIconThemeRevision: FileIconThemeStore.shared.revision,
+                            listLayout: pane.effectiveListLayout, thumbnailScale: pane.thumbnailScale)
+                    .id(SurfaceIdentifier(pane: pane.id, mode: pane.surfaceLayout))
+                if let message = pane.message, !pane.rows.isEmpty {
+                    VStack {
+                        HStack {
+                            Text(message).lineLimit(2).help(message)
+                            Button("重试") { pane.refreshContents() }
+                        }
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(8)
+                        Spacer()
+                    }
+                } else if let message = pane.message {
                     VStack(spacing: 9) {
                         Image(systemName: pane.directory == nil ? "externaldrive.badge.exclamationmark" : "folder.badge.questionmark")
                             .font(.system(size: 27)).foregroundStyle(.secondary)
@@ -476,12 +475,11 @@ private struct PaneContainer: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
     }
 
     private struct SurfaceIdentifier: Hashable {
         var pane: UUID
-        var mode: PaneViewMode
+        var mode: FileSurfaceLayout
     }
 }
 
@@ -606,8 +604,7 @@ private struct WindowLifecycle: NSViewRepresentable {
                         guard event.deltaX != 0, abs(event.deltaX) > abs(event.deltaY) else { return event }
                         return browser.stepHistory(backward: event.deltaX < 0) ? nil : event
                     case .keyDown:
-                        guard let openWindow = self.openWindow else { return event }
-                        return browser.performShortcut(event, responder: window.firstResponder, openWindow: openWindow) ? nil : event
+                        return browser.performShortcut(event, responder: window.firstResponder) ? nil : event
                     default:
                         return event
                     }

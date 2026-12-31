@@ -131,7 +131,9 @@ extension Browser {
                         try await RemoteSessions.shared.verifyWriteAccess(mapping, transport: transport, revision: revision)
                         try transport.client.publish(item.path, as: target, replacing: false, cancel: flag)
                     }.value
-                    self.refreshAll()
+                    var change = DirectoryChange()
+                    change.remoteParentsByConnection[mapping.connectionID] = [location.path]
+                    DirectoryChanges.shared.submit(change)
                 } catch { showError("无法重命名远程项目", error.localizedDescription) }
             }
         } catch { showError("无法重命名远程项目", error.localizedDescription) }

@@ -212,6 +212,43 @@ final class FileCoreTests: XCTestCase {
         XCTAssertThrowsError(try DirectoryReader.search(in: root, query: "报价", showHidden: true, cancel: cancelled) { _, _ in })
     }
 
+    func testStreamingListingBoundariesAndCancellation() throws {
+        for count in [0, 1, 127, 128, 129, 256, 5_000] {
+            let directory = try folder("entries-\(count)")
+            for index in 0..<count {
+                let entry = directory.appendingPathComponent("item-\(index)")
+                if index == 0 {
+                    try FileManager.default.createDirectory(at: entry, withIntermediateDirectories: false)
+                    _ = try file("nested.txt", text: "nested", in: entry)
+                } else {
+                    _ = try file("item-\(index)", text: "", in: directory)
+                }
+            }
+            _ = try file(".hidden", text: "", in: directory)
+            var streamed: [FileEntry] = []
+            let entries = try DirectoryReader.entries(in: directory, showHidden: false, includeDetailMetadata: false) {
+                XCTAssertEqual($0.count, 128)
+                streamed += $0
+            }
+            XCTAssertEqual(entries.count, count)
+            XCTAssertEqual(Set(entries.map(\.id)).count, count)
+            XCTAssertEqual(streamed, Array(entries.prefix(count / 128 * 128)))
+            XCTAssertTrue(entries.allSatisfy { $0.url.deletingLastPathComponent().path == directory.path })
+            if count == 256 {
+                let cancellation = CancellationFlag()
+                var callbacks = 0
+                XCTAssertThrowsError(try DirectoryReader.entries(in: directory, showHidden: false, cancel: cancellation,
+                                                                 includeDetailMetadata: false) { _ in
+                    callbacks += 1
+                    cancellation.cancel()
+                }) { XCTAssertTrue($0 is CancellationError) }
+                XCTAssertEqual(callbacks, 1)
+            }
+        }
+        XCTAssertThrowsError(try DirectoryReader.entries(in: root.appendingPathComponent("missing"), showHidden: false,
+                                                         includeDetailMetadata: false))
+    }
+
     func testFileCreationRejectsExistingAndIllegalNames() throws {
         let url = try FileOperations.create(in: root, name: "客户 资料.txt", isDirectory: false)
         XCTAssertEqual(try Data(contentsOf: url).count, 0)

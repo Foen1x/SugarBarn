@@ -273,7 +273,8 @@ struct DirectorySyncSheet: View {
             } catch {
                 self.error = error.localizedDescription
             }
-            browser.refreshAll()
+            let roots = [request.left.location, request.right.location].map { $0.availableURL ?? $0.url }
+            DirectoryChanges.shared.submit(DirectoryChange(roots: Set(roots), immediate: true))
         }
     }
 }

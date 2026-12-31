@@ -50,6 +50,47 @@ final class WorkspaceSnapshotTests: XCTestCase {
     }
 
     @MainActor
+    func testListLayoutRemainsIndependentOfWindowLayoutAndRestores() throws {
+        let pane = Pane(location: nil, showHidden: false)
+        XCTAssertEqual(pane.listLayout, .details)
+        pane.listLayout = .thumbnails
+        pane.thumbnailScale = .six
+        for fixed in [PaneViewMode.directoryTree, .columns] {
+            pane.viewMode = fixed
+            XCTAssertFalse(pane.canChooseListLayout)
+            XCTAssertEqual(pane.effectiveListLayout, .details)
+            let saved = try JSONDecoder().decode(PaneViewSnapshot.self, from: JSONEncoder().encode(pane.viewSnapshot))
+            let restored = Pane(location: nil, showHidden: false)
+            restored.restoreView(saved)
+            XCTAssertEqual(restored.viewMode, fixed)
+            XCTAssertEqual(restored.listLayout, .thumbnails)
+            XCTAssertEqual(restored.thumbnailScale, .six)
+            for flexible in [PaneViewMode.dualBrowse, .details] {
+                restored.viewMode = flexible
+                XCTAssertTrue(restored.canChooseListLayout)
+                XCTAssertEqual(restored.effectiveListLayout, .thumbnails)
+            }
+        }
+    }
+
+    @MainActor
+    func testFileSortPreferenceIsSharedByAllPanes() throws {
+        let browser = Browser()
+        let original = browser.library.settings
+        defer { browser.library.settings = original }
+        browser.tab.right = Pane(initial: browser.tab.left.currentHistoryLocation, showHidden: false)
+        browser.tab.split = true
+        browser.pane.setSort(.modified, ascending: false, globally: true)
+        XCTAssertEqual(browser.tab.left.sort, .modified)
+        XCTAssertFalse(browser.tab.left.ascending)
+        XCTAssertEqual(browser.tab.right?.sort, .modified)
+        XCTAssertFalse(browser.tab.right?.ascending ?? true)
+        let restored = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(browser.library.settings))
+        XCTAssertEqual(restored.fileSort, .modified)
+        XCTAssertEqual(restored.fileSortAscending, false)
+    }
+
+    @MainActor
     func testSavedWidthsSurviveNativeTableLayoutAndResize() throws {
         let browser = Browser()
         let pane = browser.pane
@@ -163,13 +204,15 @@ final class WorkspaceSnapshotTests: XCTestCase {
         updatedLayout.setPlacement(.bottom, for: .inspector)
         first.configureWorkspaceModules(updatedLayout)
         older.openTab(nil)
-        older.pane.viewMode = .icons
+        older.pane.viewMode = .details
+        older.pane.listLayout = .icons
         older.saveNamedWorkspace(name, replacing: original.id)
 
         let saved = try XCTUnwrap(library.namedWorkspaces.first { $0.id == original.id })
         XCTAssertEqual(saved.snapshot.moduleLayout, updatedLayout)
         XCTAssertEqual(saved.snapshot.tabs.count, original.snapshot.tabs.count + 1)
-        XCTAssertEqual(saved.snapshot.tabs.last?.leftView?.mode, .icons)
+        XCTAssertEqual(saved.snapshot.tabs.last?.leftView?.mode, .details)
+        XCTAssertEqual(saved.snapshot.tabs.last?.leftView?.listLayout, .icons)
         XCTAssertEqual(library.workspace?.moduleLayout, updatedLayout)
         first.openWorkspace(saved)
         XCTAssertEqual(first.workspaceModules, updatedLayout)
@@ -193,6 +236,13 @@ final class WorkspaceSnapshotTests: XCTestCase {
         let encoded = try JSONEncoder().encode(snapshot)
         try FileManager.default.removeItem(at: missing)
         let browser = Browser()
+        let originalSettings = browser.library.settings
+        defer { browser.library.settings = originalSettings }
+        var globalSettings = originalSettings
+        globalSettings.fileSort = .name
+        globalSettings.fileSortAscending = true
+        globalSettings.fileSortColumn = nil
+        browser.library.settings = globalSettings
         browser.restoreWorkspace(try JSONDecoder().decode(WorkspaceSnapshot.self, from: encoded))
 
         XCTAssertEqual(browser.tabs.count, 2)
@@ -204,10 +254,11 @@ final class WorkspaceSnapshotTests: XCTestCase {
         XCTAssertEqual(browser.tabs[1].left.directory?.path, root.path)
         XCTAssertNil(browser.pane.directory)
         XCTAssertTrue(browser.pane.message?.contains("离线") == true)
-        XCTAssertEqual(browser.tab.left.viewMode, .icons)
-        XCTAssertEqual(browser.tab.left.sort, .size)
-        XCTAssertFalse(browser.tab.left.ascending)
-        XCTAssertEqual(browser.pane.sort, .modified)
+        XCTAssertEqual(browser.tab.left.viewMode, .details)
+        XCTAssertEqual(browser.tab.left.listLayout, .icons)
+        XCTAssertEqual(browser.tab.left.sort, .name)
+        XCTAssertTrue(browser.tab.left.ascending)
+        XCTAssertEqual(browser.pane.sort, .name)
         XCTAssertEqual(browser.pane.columnWidths[.name], 310)
 
         try FileManager.default.createDirectory(at: missing, withIntermediateDirectories: false)

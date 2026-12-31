@@ -160,7 +160,7 @@ struct MenuEditor: View {
         if preview == .empty, ["open", "preview", "copy", "cut", "rename", "trash", "collect", "copyAcross", "moveAcross"].contains(id) {
             return "请先选择项目"
         }
-        if preview == .multi, ["openWith", "info", "extract"].contains(id) { return "请选择一个项目" }
+        if preview == .multi, ["openWith", "defaultOpenWith", "info", "extract"].contains(id) { return "请选择一个项目" }
         return nil
     }
 
@@ -208,8 +208,8 @@ func menuCommandName(_ id: String) -> String {
     }
     let names: [String: String] = [
         "open": "打开", "preview": "快速查看", "path": "复制路径", "collect": "加入暂存区", "rename": "重命名",
-        "openWith": "选择打开方式…", "copy": "复制", "cut": "剪切", "share": "共享…", "inspector": "检查器",
-        "info": "获取信息", "reveal": "在访达中显示", "favorite": "加入收藏", "compress": "压缩…", "extract": "解压至…",
+        "openWith": "选择本次打开方式…", "defaultOpenWith": "选择类型打开方式…", "copy": "复制", "cut": "剪切", "share": "共享…", "inspector": "检查器",
+        "info": "获取信息", "finderInfo": "显示简介", "reveal": "在访达中显示", "favorite": "加入收藏", "compress": "压缩…", "extract": "解压至…",
         "copyAcross": "复制到另一侧", "moveAcross": "移动到另一侧", "trash": "移入废纸篓", "newTab": "在新标签打开",
         "otherPane": "在另一窗格打开", "terminal": "在此处打开终端", "pin": "固定到快速访问", "paste": "粘贴到目录",
         "systemTerminal": "在系统终端中打开", "folder": "新建文件夹", "refresh": "刷新", "text": "新建空白文本文件",
@@ -219,7 +219,7 @@ func menuCommandName(_ id: String) -> String {
         "legacySCP": "旧 SCP 传输已知路径…", "connect": "连接", "disconnect": "断开连接",
         "editMapping": "编辑映射…", "disableMapping": "启用或停用映射",
         "removeLibrary": "移除资料库", "copyTo": "复制至…", "moveTo": "移动至…", "relocate": "重新定位…",
-        "removeStack": "移出暂存区", "duplicateTab": "复制标签", "windowTab": "移动到新窗口", "closeOthers": "关闭其他标签",
+        "removeStack": "移出暂存区", "duplicateTab": "复制标签", "closeOthers": "关闭其他标签",
         "closeTab": "关闭标签", "resetColumns": "恢复列宽", "sort.name": "按名称排序", "sort.type": "按类型排序",
         "sort.size": "按大小排序", "sort.modified": "按修改时间排序", "sort.location": "按所在目录排序",
         "defaultColumns": "使用默认显示列",

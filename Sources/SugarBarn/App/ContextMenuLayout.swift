@@ -10,21 +10,21 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
     var catalog: [String] {
         switch self {
         case .file: ["open", "preview", "path", "collect", "rename", "extract", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
-                     "openWith", "compress", "info", "reveal", "inspector", "favorite"]
-        case .directory: ["open", "newTab", "otherPane", "path", "collect", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
-                          "paste", "compress", "info", "reveal", "terminal", "systemTerminal", "pin", "rename"]
-        case .selection: ["open", "preview", "path", "collect", "rename", "copy", "cut", "copyAcross", "moveAcross", "share", "trash", "compress"]
+                     "openWith", "defaultOpenWith", "compress", "info", "finderInfo", "reveal", "inspector", "favorite"]
+        case .directory: ["open", "newTab", "otherPane", "path", "collect", "rename", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
+                          "paste", "compress", "info", "finderInfo", "reveal", "terminal", "systemTerminal", "pin"]
+        case .selection: ["open", "preview", "path", "collect", "rename", "copy", "cut", "copyAcross", "moveAcross", "share", "trash", "compress", "finderInfo"]
         case .background: ["folder", "paste", "terminal", "refresh", "text", "hidden", "sort.name", "sort.type", "sort.size",
                            "sort.modified", "sort.location", "group.none", "group.type"]
-        case .searchResult: ["open", "locate", "path", "collect", "extract", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
-                             "paste", "openWith", "compress", "info", "reveal", "newTab", "otherPane",
-                             "terminal", "systemTerminal", "pin", "inspector", "favorite", "preview", "rename"]
-        case .location: ["open", "newTab", "otherPane", "terminal", "pin", "paste", "path", "compress", "info", "systemTerminal", "up",
+        case .searchResult: ["open", "locate", "path", "collect", "rename", "extract", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
+                             "paste", "openWith", "defaultOpenWith", "compress", "info", "finderInfo", "reveal", "newTab", "otherPane",
+                             "terminal", "systemTerminal", "pin", "inspector", "favorite", "preview"]
+        case .location: ["open", "newTab", "otherPane", "rename", "terminal", "pin", "paste", "path", "compress", "info", "finderInfo", "systemTerminal", "up",
                          "down", "unpin", "eject", "reconnect", "refresh", "removeOffline", "connect", "disconnect", "editMapping",
                          "disableMapping", "mount", "openMount", "mountPath", "mountTerminal", "legacySCP"]
         case .resourceLibrary: ["editLibrary", "removeLibrary"]
         case .stack: ["locate", "copyTo", "moveTo", "relocate", "removeStack"]
-        case .tab: ["duplicateTab", "windowTab", "closeOthers", "closeTab"]
+        case .tab: ["duplicateTab", "closeOthers", "closeTab"]
         case .breadcrumb: ["path", "newTab", "terminal"]
         case .column: ["sort.name", "sort.type", "sort.size", "sort.modified", "sort.location", "group.none", "group.type"]
             + DetailColumn.optionalColumns.map { "column." + $0.rawValue } + ["defaultColumns", "resetColumns"]
@@ -55,6 +55,7 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
         if key == "pin" { return .more }
         if key == "terminal" && self != .remoteFolder { return .more }
         if (self == .directory || self == .searchResult) && (key == "path" || key == "collect") { return .primary }
+        if key == "rename" && (self == .directory || self == .searchResult || self == .location) { return .primary }
         return primaryFileActionIcon(key) == nil ? nil : .primary
     }
 
@@ -79,11 +80,11 @@ enum ContextCommandGroup: Equatable {
 
     init(key: String?) {
         switch key {
-        case "open", "openWith", "preview", "newTab", "otherPane", "terminal", "systemTerminal":
+        case "open", "openWith", "defaultOpenWith", "preview", "newTab", "otherPane", "terminal", "systemTerminal":
             self = .open
         case "copy", "cut", "paste", "copyAcross", "moveAcross", "copyTo", "moveTo", "share":
             self = .transfer
-        case "path", "locate", "reveal", "info", "inspector", "pin", "unpin", "eject", "reconnect":
+        case "path", "locate", "reveal", "info", "finderInfo", "inspector", "pin", "unpin", "eject", "reconnect":
             self = .location
         case "trash", "removeStack", "removeLibrary", "removeOffline":
             self = .delete

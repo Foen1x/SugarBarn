@@ -57,7 +57,7 @@ final class RemoteMountTests: XCTestCase {
             let liveDirectory = URL(fileURLWithPath: mountPoint, isDirectory: true)
             let liveTarget = try RemoteMountTarget(mapping: fixture(using: liveDirectory))
             XCTAssertThrowsError(try liveTarget.validate(mounted: SystemMountRecord.mounted(), names: [])) {
-                XCTAssertTrue($0.localizedDescription.contains("挂载点已被其他卷占用"))
+                XCTAssertTrue($0.localizedDescription.contains("挂载点已被其他卷占用"), $0.localizedDescription)
             }
         }
     }

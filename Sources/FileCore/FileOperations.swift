@@ -219,6 +219,7 @@ public enum FileOperations {
         targetVolume: VolumeReference, cancel: CancellationFlag, choice: ConflictChoice? = nil,
         expectedTarget: FileIdentity? = nil, expectedSource: FileIdentity? = nil,
         onFileBoundary: @escaping () -> Void = {},
+        onTemporaryPath: (URL, Bool) -> Void = { _, _ in },
         onProgress: @escaping (Int64) -> Void = { _ in }
     ) throws -> TransferOutcome {
         try cancel.check()
@@ -266,6 +267,8 @@ public enum FileOperations {
         let staging = directory.appendingPathComponent(".sugarbarn-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
+        onTemporaryPath(staging, true)
+        defer { onTemporaryPath(staging, false) }
         let stagingID = try FileIdentity(staging)
         var keepStaging = false
         defer {
@@ -307,6 +310,8 @@ public enum FileOperations {
                 let sourceStaging = source.deletingLastPathComponent()
                     .appendingPathComponent(".sugarbarn-moved-\(UUID().uuidString)")
                 try renameItem(source, sourceStaging, flags: UInt32(RENAME_EXCL))
+                onTemporaryPath(sourceStaging, true)
+                defer { onTemporaryPath(sourceStaging, false) }
                 do {
                     try FileManager.default.removeItem(at: sourceStaging)
                 } catch {

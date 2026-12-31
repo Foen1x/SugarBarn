@@ -137,6 +137,10 @@ enum IconCache {
         FileIconThemeStore.shared.theme(theme)?.directory
     }
 
+    static func invalidate(path: String) {
+        images.removeObject(forKey: ("path:" + path) as NSString)
+    }
+
     static func invalidate() {
         themes.removeAll()
         images.removeAllObjects()

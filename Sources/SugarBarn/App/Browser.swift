@@ -53,7 +53,7 @@ enum FocusTarget { case files, address, search, sidebar, terminal }
 @Observable
 final class Browser {
     let library = Library.shared
-    let operations = OperationCenter.shared
+    let operations: OperationCenter
     var tabs: [BrowserTab] = []
     var activeID = UUID()
     var workspaceID: UUID?
@@ -81,6 +81,7 @@ final class Browser {
     var terminal: FileTerminal? { terminalSessions.first { $0.id == terminalID } }
     var sidebarFocus = 0
     var info: FileEntry?
+    var openApplicationRequest: OpenApplicationRequest?
     var showingInspector = false
     var permissionRequest: PermissionRequest?
     var comparisonRequest: ComparisonRequest?
@@ -102,7 +103,8 @@ final class Browser {
     @ObservationIgnored private var preview: FilePreview?
     @ObservationIgnored private var tabExpiry: Task<Void, Never>?
 
-    init() {
+    init(operations: OperationCenter? = nil) {
+        self.operations = operations ?? .shared
         if library.settings.startup == .workspace, let snapshot = library.workspace {
             restoreWorkspace(currentNamedLayout(in: snapshot))
         }
@@ -186,13 +188,9 @@ final class Browser {
         activateTab(tabs[(index + delta + tabs.count) % tabs.count])
     }
 
-    func closeTab(_ target: BrowserTab, keepWindow: Bool = false) {
+    func closeTab(_ target: BrowserTab) {
         guard let index = tabs.firstIndex(where: { $0.id == target.id }) else { return }
         if tabs.count == 1 {
-            if !keepWindow, let window {
-                window.performClose(nil)
-                return
-            }
             let replacement = BrowserTab(defaultLocation, hidden: settings.hidden)
             tabs = [replacement]
             activateTab(replacement)
@@ -317,13 +315,6 @@ final class Browser {
         return pane.directory.map { $0.path != "/" } == true
     }
 
-    func refreshAll() {
-        for tab in tabs {
-            tab.left.scheduleRefresh()
-            tab.right?.scheduleRefresh()
-        }
-    }
-
     func refreshVolumes() {
         for tab in tabs {
             tab.left.refreshVolumes()
@@ -416,26 +407,9 @@ final class Browser {
         } else { showError("无法打开位置", url.path) }
     }
 
-    func openWith(_ entry: FileEntry, application: URL? = nil) {
+    func openWith(_ entry: FileEntry, setsDefault: Bool = false) {
         guard check([entry]) else { return }
-        let app: URL
-        if let application { app = application }
-        else {
-            let panel = NSOpenPanel()
-            panel.directoryURL = URL(fileURLWithPath: "/Applications")
-            panel.allowedContentTypes = [.application]
-            panel.canChooseFiles = true
-            panel.canChooseDirectories = false
-            panel.message = "选择打开「\(entry.name)」的应用"
-            guard panel.runModal() == .OK, let url = panel.url else { return }
-            app = url
-        }
-        NSWorkspace.shared.open([entry.url], withApplicationAt: app, configuration: .init()) { [weak self] _, error in
-            Task { @MainActor in
-                if let error { showError("无法打开文件", error.localizedDescription) }
-                else { self?.library.recordOpened(entry.url) }
-            }
-        }
+        openApplicationRequest = OpenApplicationRequest(entry: entry, setsDefault: setsDefault)
     }
 
     func locate(_ url: URL) {
@@ -479,7 +453,7 @@ final class Browser {
     func check(_ entries: [FileEntry]) -> Bool {
         if let missing = entries.first(where: { (try? FileIdentity($0.url)) == nil }) {
             showError("项目已不可用", missing.url.path)
-            refreshAll()
+            DirectoryChanges.shared.submit(DirectoryChange(paths: [missing.url], immediate: true))
             return false
         }
         return true
@@ -487,6 +461,8 @@ final class Browser {
 
     func rename(_ entry: FileEntry, reference: FileReference, to name: String, pane: Pane) {
         guard name != entry.name, check([entry]) else { return }
+        let origin = pane.currentHistoryLocation
+        let wasPresented = pane.rows.contains { $0.id == entry.id }
         Task {
             do {
                 if let undo = try await FileWorker.run({
@@ -495,9 +471,17 @@ final class Browser {
                 }) {
                     operations.recordUndo(undo, title: "撤销重命名")
                     if undo.identity.directory { library.followMovedQuickAccessFolders([(entry.url, undo.current)]) }
-                    pane.select(undo.current)
+                    if undo.identity.directory, let directory = pane.directory,
+                       directory.pathComponents.starts(with: entry.url.pathComponents) {
+                        let destination = directory.pathComponents.dropFirst(entry.url.pathComponents.count)
+                            .reduce(undo.current) { $0.appendingPathComponent($1, isDirectory: true) }
+                        navigate(LocationReference(destination), in: pane, focusFiles: false)
+                    } else if wasPresented, pane.currentHistoryLocation == origin {
+                        pane.select(undo.current)
+                    }
                     operations.notice = OperationNotice(title: "已重命名为 \(undo.current.lastPathComponent)", location: undo.current)
-                    operations.revision += 1
+                    DirectoryChanges.shared.submit(DirectoryChange(paths: [entry.url, undo.current],
+                                                                  renames: [entry.url: undo.current], immediate: true))
                 }
             } catch { showError("无法重命名「\(entry.name)」", error.localizedDescription) }
         }
@@ -564,8 +548,8 @@ final class Browser {
                     try reference.verify(directory)
                     return try FileOperations.create(in: directory, name: name, isDirectory: folder)
                 }
-                target.select(url)
-                operations.revision += 1
+                if target.directory?.path == directory.path { target.select(url) }
+                DirectoryChanges.shared.submit(DirectoryChange(paths: [url], immediate: true))
             } catch { showError("无法创建项目", error.localizedDescription) }
         }
     }
@@ -584,20 +568,26 @@ final class Browser {
             if !records.isEmpty {
                 operations.undoAction = UndoAction(title: "撤销移入废纸篓", records: records)
                 operations.notice = OperationNotice(title: "已将 \(records.count) 项移入废纸篓")
-                operations.revision += 1
+                DirectoryChanges.shared.submit(DirectoryChange(paths: records.map(\.original), immediate: true))
             }
             if !failures.isEmpty { showError("部分项目无法移入废纸篓", failures.joined(separator: "\n")) }
         }
     }
 
     func transfer(_ urls: [URL], to target: URL, kind: TransferKind) {
-        transfer(urls.map { FileReference($0) }, to: target, kind: kind)
+        guard !urls.isEmpty, let targetReference = writableTransferTarget(target) else { return }
+        let items = urls.map { TransferItem(reference: FileReference($0)) }
+        operations.enqueue(items, target: targetReference, kind: kind)
     }
 
     func transfer(_ sources: [FileReference], to target: URL, kind: TransferKind) {
-        guard !sources.isEmpty else { return }
-        guard canWrite(target) else { showError("目标目录不可写", target.path); return }
-        operations.enqueue(sources.map { TransferItem(reference: $0) }, target: target, kind: kind)
+        guard !sources.isEmpty, let targetReference = writableTransferTarget(target) else { return }
+        operations.enqueue(sources.map { TransferItem(reference: $0) }, target: targetReference, kind: kind)
+    }
+
+    private func writableTransferTarget(_ target: URL) -> FileReference? {
+        guard canWrite(target) else { showError("目标目录不可写", target.path); return nil }
+        return FileReference(target, follow: true)
     }
 
     func transferStack(_ kind: TransferKind, itemID: UUID? = nil) {
@@ -833,6 +823,7 @@ final class FileClipboard {
     }
 
     func paste(using browser: Browser, to directory: URL) {
+        DirectoryMetrics.event("Paste Requested")
         refresh()
         let urls = contents
         let moving = urls.contains { cutPaths.contains($0.path) }

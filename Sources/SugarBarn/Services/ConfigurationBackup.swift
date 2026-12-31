@@ -322,6 +322,11 @@ struct ConfigurationBackup: Codable {
         case "sort":
             return ["name": DirectorySort.name.rawValue, "type": DirectorySort.type.rawValue, "size": DirectorySort.size.rawValue,
                     "modified": DirectorySort.modified.rawValue, "location": DirectorySort.location.rawValue]
+        case "file_sort":
+            return ["name": DirectorySort.name.rawValue, "type": DirectorySort.type.rawValue, "size": DirectorySort.size.rawValue,
+                    "modified": DirectorySort.modified.rawValue, "location": DirectorySort.location.rawValue]
+        case "file_sort_column":
+            return Dictionary(uniqueKeysWithValues: DetailColumn.allCases.map { ($0.rawValue, $0.rawValue) })
         case "grouping": return ["none": FileGrouping.none.rawValue, "type": FileGrouping.type.rawValue]
         case "right" where path.contains("moduleLayout"), "bottom" where path.contains("moduleLayout"):
             return ["preview": WorkspaceModule.preview.rawValue, "inspector": WorkspaceModule.inspector.rawValue,

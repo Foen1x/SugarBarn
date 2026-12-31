@@ -19,6 +19,31 @@ struct ToolbarItem: Codable, Identifiable, Equatable {
     var transfer: Bool { key == "copyAcross" || key == "moveAcross" }
 }
 
+enum ToolbarLayoutGroup: String, CaseIterable {
+    case window = "windowLayout", list = "listLayout"
+
+    var title: String { self == .window ? "布局" : "列表" }
+    var name: String { self == .window ? "窗口布局" : "列表布局" }
+    var keys: [String] {
+        switch self {
+        case .window: PaneViewMode.allCases.map(\.commandKey)
+        case .list: FileListLayout.allCases.map(\.commandKey)
+        }
+    }
+
+    static let labelWidth: CGFloat = 16
+    static let spacing: CGFloat = 2
+
+    func buttonWidth(for key: String, style: ToolbarLayout.Style) -> CGFloat {
+        if style == .labeled { return 62 }
+        return key == "dualBrowse" ? 52 : 44
+    }
+
+    func width(style: ToolbarLayout.Style) -> CGFloat {
+        Self.labelWidth + keys.reduce(CGFloat.zero) { $0 + buttonWidth(for: $1, style: style) + Self.spacing }
+    }
+}
+
 struct ToolbarLayout: Codable, Equatable {
     enum Style: String, Codable, CaseIterable, Identifiable {
         case icons = "仅图标", labeled = "图标与文字"
@@ -28,19 +53,22 @@ struct ToolbarLayout: Codable, Equatable {
 
     var style = Style.icons
     var items: [ToolbarItem]
-    private(set) var version = 2
+    private(set) var version = 3
 
     static let newMenuWidth: CGFloat = 28
+    private static let customizeWidth: CGFloat = 55
+    private static let overflowWidth: CGFloat = 67
     private static let splitCommands: Set<String> = ["copyAcross", "moveAcross", "compare", "directorySync"]
 
     static let catalog = ["folder", "text", "copy", "cut", "paste", "rename", "preview", "collect", "compress", "extract",
-                          "share", "trash", "undo", "copyAcross", "moveAcross", "compare", "directorySync", "split", "dualBrowse", "directoryTree", "list", "icons", "columns",
+                          "share", "trash", "undo", "copyAcross", "moveAcross", "compare", "directorySync", "split", "windowLayout", "listLayout",
                           "sort.name", "sort.type", "sort.size", "sort.modified", "sort.location", "hidden", "inspector", "stack", "pairRemote",
                           "terminal", "systemTerminal", "tasks", "refresh", "currentPath", "pin"]
 
     static let productDefault: ToolbarLayout = {
         let groups = [
-            ["dualBrowse", "directoryTree", "list", "icons", "columns"],
+            ["windowLayout"],
+            ["listLayout"],
             ["split"],
             ["refresh", "folder"],
             ["cut", "copy", "paste", "undo"],
@@ -48,13 +76,16 @@ struct ToolbarLayout: Codable, Equatable {
             ["collect", "share", "preview", "inspector", "hidden"],
             ["tasks", "terminal"]
         ].map { $0.map(ToolbarItem.init) }
-        let items = groups.joined(separator: [ToolbarItem(kind: .separator)])
-        return ToolbarLayout(items: Array(items))
+        let items = groups.enumerated().flatMap { index, group in
+            index == 0 ? group : [ToolbarItem(kind: .separator)] + group
+        }
+        return ToolbarLayout(items: items)
     }()
 
     func width(of item: ToolbarItem, compressed: Bool = false) -> CGFloat {
         switch item.kind {
         case .command:
+            if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) { return group.width(style: style) }
             if item.transfer { return style == .labeled ? 142 : 60 }
             if item.key == "folder" { return style == .labeled ? 113 : 78 }
             return style == .labeled ? 98 : 48
@@ -63,9 +94,16 @@ struct ToolbarLayout: Codable, Equatable {
         }
     }
 
+    var minimumWidthForLayoutGroups: CGFloat {
+        let groups = items.compactMap { $0.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) }
+        guard !groups.isEmpty else { return 0 }
+        return groups.reduce(CGFloat.zero) { $0 + $1.width(style: style) + 4 }
+            + CGFloat(groups.count - 1) * 5 + Self.customizeWidth + Self.overflowWidth
+    }
+
     func fitted(to width: CGFloat, split: Bool) -> (visible: [ToolbarItem], overflow: [ToolbarItem], compressed: Bool) {
         let items = trimmed(split ? items : items.filter { !Self.splitCommands.contains($0.key ?? "") })
-        let available = max(0, width - 55)
+        let available = max(0, width - Self.customizeWidth)
         func cost(_ items: [ToolbarItem], compressed: Bool) -> CGFloat {
             items.reduce(CGFloat.zero) { $0 + self.width(of: $1, compressed: compressed) + 4 }
         }
@@ -76,7 +114,7 @@ struct ToolbarLayout: Codable, Equatable {
         var used: CGFloat = 0
         for item in items {
             used += self.width(of: item, compressed: true) + 4
-            if used > max(0, available - 67) { break }
+            if used > max(0, available - Self.overflowWidth) { break }
             visible.append(item)
         }
         return (trimmed(visible), trimmed(Array(items.dropFirst(visible.count))), true)
@@ -105,12 +143,23 @@ extension ToolbarLayout {
         style = try container.decode(Style.self, forKey: .style)
         items = try container.decode([ToolbarItem].self, forKey: .items)
         let savedVersion = try container.decodeIfPresent(Int.self, forKey: .version) ?? 0
-        if savedVersion >= 2 {
+        if savedVersion < 3 {
+            let oldModes: Set<String> = ["dualBrowse", "directoryTree", "list", "icons", "columns"]
+            if let first = items.firstIndex(where: { oldModes.contains($0.key ?? "") }) {
+                items = items.enumerated().flatMap { index, item in
+                    if index == first {
+                        return [ToolbarItem("windowLayout"), ToolbarItem(kind: .separator), ToolbarItem("listLayout")]
+                    }
+                    return oldModes.contains(item.key ?? "") ? [] : [item]
+                }
+                items = trimmed(items)
+            }
+        } else {
             version = savedVersion
-        } else if let old = items.firstIndex(where: { $0.key == "directoryTree" }) {
-            items.insert(ToolbarItem("dualBrowse"), at: old)
-        } else if savedVersion == 0, let details = items.firstIndex(where: { $0.key == "list" }) {
-            items.insert(contentsOf: [ToolbarItem("dualBrowse"), ToolbarItem("directoryTree")], at: details)
+        }
+        var seen: Set<UUID> = []
+        for index in items.indices where !seen.insert(items[index].id).inserted {
+            items[index].id = UUID()
         }
     }
 }
@@ -138,6 +187,20 @@ extension Browser {
                            key: key, reason: pane.remoteLocation == nil ? nil : "远程位置使用远程列表",
                            selected: pane.remoteLocation == nil && pane.viewMode == mode) {
             pane.viewMode = mode
+            self.focusOrReport(.files)
+            self.saveWorkspace()
+        }
+    }
+
+    func listLayoutCommand(_ layout: FileListLayout) -> FileCommand {
+        let pane = pane
+        let key = layout.commandKey
+        return FileCommand(title: layout.title, icon: toolbarCommandIcon(key),
+                           hint: settings.shortcut(for: key).label, key: key,
+                           reason: pane.canChooseListLayout ? nil : "当前窗口布局使用固定的文件列表",
+                           selected: pane.canChooseListLayout && pane.listLayout == layout) {
+            guard pane.canChooseListLayout else { return }
+            pane.listLayout = layout
             self.focusOrReport(.files)
             self.saveWorkspace()
         }
@@ -184,11 +247,17 @@ extension Browser {
 func toolbarCommandName(_ key: String?) -> String {
     switch key {
     case "split": "切换双窗格"
+    case "windowLayout": "窗口布局"
+    case "listLayout": "列表布局"
     case "dualBrowse": PaneViewMode.dualBrowse.title
     case "directoryTree": PaneViewMode.directoryTree.title
-    case "list": "详情列表"
-    case "icons": "图标视图"
-    case "columns": "分栏视图"
+    case "list": "列表（窗口布局）"
+    case "detailLayout": "详情"
+    case "compactList": "列表（列表布局）"
+    case "icons": "图标"
+    case "thumbnails": "缩略图"
+    case "slideshow": "幻灯片"
+    case "columns": "分栏"
     case "undo": "撤销文件操作"
     case "compare": "比较两侧目录"
     case "directorySync": "镜像与双向同步"
@@ -214,7 +283,7 @@ func toolbarButtonTitle(_ key: String?, commandTitle: String) -> String {
     case "trash": "废纸篓"
     case "undo": "撤销"
     case "split": "双窗格"
-    case "list": "详情"
+    case "list", "compactList": "列表"
     case "icons": "图标"
     case "columns": "分栏"
     case "inspector": "信息"
@@ -256,10 +325,16 @@ func toolbarCommandIcon(_ key: String?) -> String {
     case "moveAcross": "arrow.right"
     case "compare", "split": "rectangle.split.2x1"
     case "directorySync": "arrow.triangle.2.circlepath"
+    case "windowLayout": "rectangle.split.2x1"
+    case "listLayout": "list.bullet.rectangle"
     case "dualBrowse": "sidebar.left"
     case "directoryTree": "list.bullet.indent"
-    case "list": "list.bullet"
+    case "list": "rectangle"
+    case "detailLayout": "list.bullet.rectangle"
+    case "compactList": "list.bullet"
     case "icons": "square.grid.2x2"
+    case "thumbnails": "photo.on.rectangle"
+    case "slideshow": "rectangle.righthalf.inset.filled"
     case "columns": "rectangle.split.3x1"
     case "inspector": "sidebar.right"
     case "stack": "tray.full"

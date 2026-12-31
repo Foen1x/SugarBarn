@@ -21,6 +21,10 @@ extension Browser {
     func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
         guard !snapshot.tabs.isEmpty else { return }
         tabs = snapshot.tabs.map(restoredTab)
+        for tab in tabs {
+            tab.left.useGlobalSort()
+            tab.right?.useGlobalSort()
+        }
         activeID = tabs[tabs.indices.contains(snapshot.active) ? snapshot.active : 0].id
         workspaceID = snapshot.namedID
         updateTabActivity()
@@ -74,11 +78,14 @@ extension Pane {
         PaneViewSnapshot(mode: viewMode, sort: sort, ascending: ascending, grouping: grouping,
                          visibleColumns: visibleColumns, widths: columnWidths, usesDefaultColumns: columnOverride == nil,
                          sortsByRecentAccess: isRecentFiles ? sortsByRecentAccess : nil, sortColumn: sortColumn,
-                         directoryTreeOrder: directoryTreeOrder == DirectoryTreeOrder() ? nil : directoryTreeOrder)
+                         directoryTreeOrder: directoryTreeOrder == DirectoryTreeOrder() ? nil : directoryTreeOrder,
+                         listLayout: listLayout, thumbnailScale: thumbnailScale)
     }
 
     func restoreView(_ snapshot: PaneViewSnapshot) {
-        viewMode = snapshot.mode
+        viewMode = snapshot.mode == .icons ? .details : snapshot.mode
+        listLayout = snapshot.listLayout ?? (snapshot.mode == .icons ? .icons : .details)
+        thumbnailScale = snapshot.thumbnailScale ?? .two
         if let column = snapshot.sortColumn { setSort(column: column, ascending: snapshot.ascending) }
         else { setSort(snapshot.sort, ascending: snapshot.ascending, byRecentAccess: snapshot.sortsByRecentAccess ?? true) }
         directoryTreeOrder = snapshot.directoryTreeOrder ?? DirectoryTreeOrder()

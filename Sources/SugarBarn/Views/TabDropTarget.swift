@@ -6,6 +6,7 @@ struct TabDropTarget: NSViewRepresentable {
     let browser: Browser
     let tab: BrowserTab
     let sleeping: Bool
+    let selected: Bool
     @Environment(\.appTheme) private var theme
 
     func makeNSView(context: Context) -> Control { Control() }
@@ -14,6 +15,7 @@ struct TabDropTarget: NSViewRepresentable {
         button.browser = browser
         button.tab = tab
         button.sleeping = sleeping
+        button.selected = selected
         button.theme = theme
         button.updateLabel()
     }
@@ -22,6 +24,7 @@ struct TabDropTarget: NSViewRepresentable {
         weak var browser: Browser?
         weak var tab: BrowserTab?
         var sleeping = false
+        var selected = false
         var theme = AppTheme.standard
         private var sources: [FileReference] = []
         private var destinations: [FileReference?] = []
@@ -43,11 +46,11 @@ struct TabDropTarget: NSViewRepresentable {
         required init?(coder: NSCoder) { nil }
 
         func updateLabel() {
-            guard let browser, let tab else { return }
+            guard let tab else { return }
             title = proposal == nil ? tab.label : ""
             image = proposal == nil ? NSImage(systemSymbolName: sleeping ? "moon" : tab.split ? "rectangle.split.2x1" : tab.left.isRecentFiles ? "clock" : "folder",
                                               accessibilityDescription: nil) : nil
-            let labelFont = NSFont.systemFont(ofSize: 12, weight: browser.activeID == tab.id ? .semibold : .regular)
+            let labelFont = NSFont.systemFont(ofSize: 12, weight: selected ? .bold : .regular)
             font = labelFont
             contentTintColor = theme.palette?.buttonText
             if let color = theme.palette?.buttonText {
@@ -55,7 +58,7 @@ struct TabDropTarget: NSViewRepresentable {
             }
             toolTip = tab.left.location?.url.path ?? tab.label
             setAccessibilityLabel(tab.label)
-            setAccessibilityValue(browser.activeID == tab.id ? "活动标签" : sleeping ? "休眠标签，点按恢复" : "标签")
+            setAccessibilityValue(selected ? "活动标签" : sleeping ? "休眠标签，点按恢复" : "标签")
         }
 
         override func mouseDown(with event: NSEvent) {

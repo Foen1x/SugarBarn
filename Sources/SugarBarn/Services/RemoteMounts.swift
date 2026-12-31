@@ -62,7 +62,7 @@ struct RemoteMountTarget: Sendable {
     }
 
     func validate(mounted: [SystemMountRecord], names: Set<String>) throws -> FileIdentity {
-        let location = directory.resolvingSymlinksInPath().path
+        let location = DirectoryEventRoot(directory)?.physical.path ?? directory.path
         guard !mounted.contains(where: { $0.path == location || $0.path == directory.path }) else {
             throw FileProblem("挂载点已被其他卷占用 · " + directory.path)
         }
@@ -89,7 +89,7 @@ struct RemoteMountTarget: Sendable {
         let candidates = records.filter { $0.source == marker && $0.isFUSE }
         if let direct = candidates.first(where: { $0.path == directory.path }) { return direct }
         guard !candidates.isEmpty else { return nil }
-        let path = directory.resolvingSymlinksInPath().path
+        let path = DirectoryEventRoot(directory)?.physical.path ?? directory.path
         return candidates.first { $0.path == path }
     }
 }

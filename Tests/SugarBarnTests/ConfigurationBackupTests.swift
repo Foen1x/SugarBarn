@@ -40,7 +40,8 @@ final class ConfigurationBackupTests: XCTestCase {
                                     trigger: .workspace, triggerWorkspaceID: workspaceID, readOnly: true)
         let tab = TabSnapshot(left: folder, right: nil, split: true, onRight: false,
                               leftView: PaneViewSnapshot(mode: .details, sort: .modified, ascending: false, grouping: .type,
-                                                         visibleColumns: [.name, .modified], widths: [.modified: 148.123456, .name: 300]),
+                                                         visibleColumns: [.name, .modified], widths: [.modified: 148.123456, .name: 300],
+                                                         listLayout: .thumbnails, thumbnailScale: .four),
                               leftRemote: RemoteLocation(mappingID: mapping.id, path: root))
         let menu = [MenuObject.file: [MenuPlacement(id: "copy", section: .more)]]
         let toolbar = ToolbarLayout(style: .labeled, items: [ToolbarItem("folder")])
@@ -64,9 +65,13 @@ final class ConfigurationBackupTests: XCTestCase {
         original.general.startup = .workspace
         original.general.startupFolder = folder
         original.general.newTabLocation = .folder
+        original.general.tabBarRows = 3
         original.general.showsDualBrowseRoot = true
         original.general.theme = .night
         original.general.detailColumns = [.created, .tags]
+        original.general.fileSort = .modified
+        original.general.fileSortAscending = false
+        original.general.fileSortColumn = .created
         original.general.shortcuts = ["clipboardHistory": ShortcutBinding("v", .control), "sort.name": .unassigned]
         let sidebarID = SidebarIconItem.quickAccessID("standard.house")
         original.general.setSidebarIcon("folder", for: sidebarID, theme: .vscodeIcons)
@@ -80,6 +85,8 @@ final class ConfigurationBackupTests: XCTestCase {
         XCTAssertTrue(text.contains("startup = \"workspace\""))
         XCTAssertTrue(text.contains("new_tab_location = \"folder\""))
         XCTAssertTrue(text.contains("shows_dual_browse_root = true"))
+        XCTAssertTrue(text.contains("file_sort = \"modified\""))
+        XCTAssertTrue(text.contains("file_sort_column = \"created\""))
         XCTAssertFalse(text.contains("credentialID"))
         XCTAssertFalse(text.contains(connection.credentialID!.uuidString))
 
@@ -90,8 +97,12 @@ final class ConfigurationBackupTests: XCTestCase {
         XCTAssertTrue(imported.includesLoginItem)
         XCTAssertEqual(restored.general.startup, .workspace)
         XCTAssertEqual(restored.general.startupFolder, folder)
+        XCTAssertEqual(restored.general.maximumTabBarRows, 3)
         XCTAssertEqual(restored.general.showsDualBrowseRoot, true)
         XCTAssertEqual(restored.general.detailColumns, original.general.detailColumns)
+        XCTAssertEqual(restored.general.fileSort, .modified)
+        XCTAssertEqual(restored.general.fileSortAscending, false)
+        XCTAssertEqual(restored.general.fileSortColumn, .created)
         XCTAssertEqual(restored.general.shortcuts, original.general.shortcuts)
         XCTAssertEqual(restored.general.sidebarItemIcons, original.general.sidebarItemIcons)
         XCTAssertEqual(restored.general.theme, .night)
@@ -100,6 +111,8 @@ final class ConfigurationBackupTests: XCTestCase {
         XCTAssertEqual(restored.smartFolders, original.smartFolders)
         XCTAssertEqual(restored.resourceLibraries, original.resourceLibraries)
         XCTAssertEqual(restored.namedWorkspaces.first?.snapshot.tabs.first?.leftView?.widths, tab.leftView?.widths)
+        XCTAssertEqual(restored.namedWorkspaces.first?.snapshot.tabs.first?.leftView?.listLayout, .thumbnails)
+        XCTAssertEqual(restored.namedWorkspaces.first?.snapshot.tabs.first?.leftView?.thumbnailScale, .four)
         XCTAssertEqual(restored.namedWorkspaces.first?.snapshot.moduleLayout, modules)
         XCTAssertEqual(restored.namedWorkspaces.first?.menuOverrides, menu)
         XCTAssertEqual(restored.namedWorkspaces.first?.toolbarOverride, toolbar)

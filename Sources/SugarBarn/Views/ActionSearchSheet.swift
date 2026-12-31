@@ -2,13 +2,12 @@ import SwiftUI
 
 struct ActionSearchSheet: View {
     let browser: Browser
-    @Environment(\.openWindow) private var openWindow
     @State private var query = ""
     @State private var selection: String?
     @FocusState private var editing: Bool
 
     var body: some View {
-        let results = browser.searchableActions(openWindow: openWindow).filter { $0.matches(query) }
+        let results = browser.searchableActions().filter { $0.matches(query) }
         VStack(alignment: .leading, spacing: 12) {
             Text("查找操作").font(.title2)
             TextField("搜索菜单和操作", text: $query)

@@ -6,14 +6,19 @@ import ServiceManagement
 
 @main
 struct SugarBarnApp: App {
+    // Older versions saved a window group under the identifier "browser".
+    static let browserWindowID = "workspace"
+
     @NSApplicationDelegateAdaptor(SugarBarnAppDelegate.self) private var appDelegate
     @Bindable private var library = Library.shared
 
     var body: some Scene {
-        WindowGroup("SugarBarn", id: "browser", for: UUID.self) { $movedTab in
-            Workspace(movedTab: movedTab)
+        Window("SugarBarn", id: Self.browserWindowID) {
+            Workspace()
                 .appTheme(library.settings.selectedTheme)
         }
+            // FileBrowserRequests selects the browser window for system open requests.
+            .handlesExternalEvents(matching: [])
             .windowStyle(.hiddenTitleBar)
             .defaultSize(width: 1140, height: 720)
             .commands { BrowserMenus() }
@@ -60,41 +65,23 @@ extension FocusedValues {
 }
 
 extension Browser {
-    private static var pendingWindowTabs: [UUID: (tab: BrowserTab, source: Browser)] = [:]
-
     func duplicateTab(_ source: BrowserTab) {
         let tab = restoredTab(snapshot(source))
+        tab.left.useGlobalSort()
+        tab.right?.useGlobalSort()
         tabs.append(tab)
         activateTab(tab)
     }
 
-    func moveTab(_ tab: BrowserTab, open: OpenWindowAction) {
-        guard Self.pendingWindowTabs[tab.id] == nil else { return }
-        Self.pendingWindowTabs[tab.id] = (tab, self)
-        open(id: "browser", value: tab.id)
-    }
-
-    func tabCommands(_ tab: BrowserTab, open: OpenWindowAction?) -> MenuParts {
+    func tabCommands(_ tab: BrowserTab) -> MenuParts {
         MenuParts(primary: [
             FileCommand(title: "复制标签", icon: "plus.square.on.square", key: "duplicateTab") { self.duplicateTab(tab) },
-            FileCommand(title: "移动到新窗口", icon: "macwindow", key: "windowTab",
-                        reason: open == nil ? "没有可用的窗口入口" : nil) {
-                if let open { self.moveTab(tab, open: open) }
-            },
             FileCommand(title: "关闭其他标签", icon: "xmark", key: "closeOthers",
                         reason: tabs.count == 1 ? "没有其他标签" : nil) {
                 for other in self.tabs where other.id != tab.id { self.closeTab(other) }
             },
             FileCommand(title: "关闭标签", icon: "xmark.square", hint: "⇧⌘W", key: "closeTab") { self.closeTab(tab) }
         ])
-    }
-
-    func acceptMovedTab(_ id: UUID?) {
-        guard let id, let pending = Self.pendingWindowTabs.removeValue(forKey: id),
-              pending.source.tabs.contains(where: { $0.id == id }) else { return }
-        pending.source.closeTab(pending.tab, keepWindow: true)
-        tabs = [pending.tab]
-        activateTab(pending.tab)
     }
 
     func snapshot(_ tab: BrowserTab) -> TabSnapshot {
@@ -215,11 +202,17 @@ struct BrowserMenus: Commands {
         CommandMenu("视图") {
             if let browser {
                 let pane = browser.pane
-                button(browser.browseModeCommand(.dualBrowse, key: "dualBrowse"))
-                button(browser.browseModeCommand(.directoryTree, key: "directoryTree"))
-                Button(menuTitle("详情列表", shortcut: "list")) { pane.viewMode = .details; browser.focusOrReport(.files) }
-                Button(menuTitle("图标视图", shortcut: "icons")) { pane.viewMode = .icons; browser.focusOrReport(.files) }
-                Button(menuTitle("分栏视图", shortcut: "columns")) { pane.viewMode = .columns; browser.focusOrReport(.files) }
+                Menu("窗口布局") {
+                    ForEach(PaneViewMode.allCases) { mode in
+                        button(browser.browseModeCommand(mode, key: mode.commandKey), shortcut: mode.commandKey)
+                    }
+                }
+                Menu("列表布局") {
+                    ForEach(FileListLayout.allCases) { layout in
+                        button(browser.listLayoutCommand(layout), shortcut: layout.commandKey)
+                    }
+                }
+                .disabled(!pane.canChooseListLayout)
                 Divider()
                 Toggle(menuTitle("显示隐藏项", shortcut: "hidden"), isOn: Binding(get: { library.settings.hidden }, set: { library.settings.hidden = $0 }))
 
@@ -345,6 +338,13 @@ struct PreferencesView: View {
                     ForEach(TabCacheLifetime.allCases) { Text($0.title).tag($0) }
                 }
                 .help("后台标签到期后进入休眠，点回标签即可恢复")
+                PreferencesSeparator()
+                Picker("标签栏最大行数", selection: Binding(
+                    get: { library.settings.maximumTabBarRows },
+                    set: { library.settings.tabBarRows = $0 }
+                )) {
+                    ForEach(Preferences.tabBarRowOptions, id: \.self) { Text("\($0) 行").tag($0) }
+                }
                 PreferencesSeparator()
                 LoginLaunchToggle()
                 PreferencesSeparator()
@@ -522,18 +522,24 @@ private struct LoginLaunchToggle: View {
 private struct DefaultFileBrowserToggle: View {
     @State private var enabled = DefaultFileBrowser.isEnabled
     @State private var issue: String?
+    @State private var updating = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle("设为默认文件浏览器", isOn: Binding(get: { enabled }, set: { value in
-                do {
-                    try DefaultFileBrowser.setEnabled(value)
-                    issue = nil
-                } catch { issue = error.localizedDescription }
-                enabled = DefaultFileBrowser.isEnabled
+                updating = true
+                Task { @MainActor in
+                    do {
+                        try await DefaultFileBrowser.setEnabled(value)
+                        issue = nil
+                    } catch { issue = error.localizedDescription }
+                    enabled = DefaultFileBrowser.isEnabled
+                    updating = false
+                }
             }))
             .toggleStyle(.switch)
-            .help("让支持系统文件定位的应用通过 SugarBarn 显示项目。修改后请重新打开这些应用。")
+            .disabled(updating)
+            .help("让系统打开目录及定位项目时使用 SugarBarn。关闭后将由访达接管 SugarBarn 当前负责的目录打开操作。")
             if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
         }
         .onAppear { enabled = DefaultFileBrowser.isEnabled }

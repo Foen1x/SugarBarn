@@ -17,8 +17,93 @@ private enum QuickAccessDrag {
     }
 }
 
+private enum FinderFavoriteDrag {
+    static let type = UTType.utf8PlainText
+    static let prefix = "SugarBarn/FinderFavorite/"
+
+    static func provider(for path: String) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { complete in
+            complete(Data((prefix + path).utf8), nil)
+            return nil
+        }
+        return provider
+    }
+}
+
+private struct FinderFavoriteRow: View {
+    let favorite: FinderFavorite
+    let selected: Bool
+    let fileTheme: FileIconTheme
+    let customIcon: NSImage?
+    let onSelect: () -> Void
+    let onRename: (String) -> Void
+    let onRemove: () -> Void
+    let onMove: (String, Bool) -> Void
+    @Environment(\.appTheme) private var theme
+    @State private var editing = false
+    @State private var name = ""
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let customIcon {
+                Image(nsImage: customIcon).resizable().scaledToFit().frame(width: 16, height: 16)
+            } else {
+                NavigationFolderIcon(url: favorite.url, fileTheme: fileTheme, personalized: true, symbol: "folder")
+            }
+            if editing {
+                TextField("收藏名称", text: $name)
+                    .textFieldStyle(.plain)
+                    .onSubmit { commit() }
+                    .onExitCommand { editing = false }
+            } else {
+                Text(favorite.name).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .contentShape(Rectangle())
+        .background(selected ? theme.selectionColor() : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+        .onTapGesture {
+            if selected && !editing {
+                name = favorite.name
+                editing = true
+            } else if !editing {
+                onSelect()
+            }
+        }
+        .onDrag { FinderFavoriteDrag.provider(for: favorite.id) }
+        .onDrop(of: [FinderFavoriteDrag.type], isTargeted: nil) { providers, location in
+            guard let provider = providers.first else { return false }
+            provider.loadDataRepresentation(forTypeIdentifier: FinderFavoriteDrag.type.identifier) { data, _ in
+                guard let data, let value = String(data: data, encoding: .utf8),
+                      value.hasPrefix(FinderFavoriteDrag.prefix) else { return }
+                let path = String(value.dropFirst(FinderFavoriteDrag.prefix.count))
+                Task { @MainActor in onMove(path, location.y >= 13) }
+            }
+            return true
+        }
+        .contextMenu {
+            Button("重命名…", systemImage: "pencil") {
+                name = favorite.name
+                editing = true
+            }
+            Button("移除", systemImage: "minus.circle", action: onRemove)
+        }
+    }
+
+    private func commit() {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { editing = false; return }
+        onRename(value)
+        editing = false
+    }
+}
+
 struct Sidebar: View {
     let browser: Browser
+    @State private var selectedFinderFavoritePath: String?
     @FocusState private var navigationFocused: Bool
     @Environment(\.openSettings) private var openSettings
     @Environment(\.appTheme) private var theme
@@ -46,6 +131,7 @@ struct Sidebar: View {
     private func panel(_ section: SidebarSection) -> some View {
         switch section {
         case .quickAccess: quickAccess
+        case .finderFavorites: finderFavorites
         case .smartFolders: searchResultSets
         case .libraries: resourceLibraries
         case .remote: remoteLocations
@@ -54,6 +140,53 @@ struct Sidebar: View {
         case .network: networkVolumes
         case .cloud: cloudLocations
         case .home: EmptyView()
+        }
+    }
+
+    private var finderFavorites: some View {
+        let favorites = FinderFavorites.shared
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                section(SidebarSection.finderFavorites.title)
+                Spacer()
+                Button("增加访达收藏", systemImage: "plus") { favorites.addFromPanel() }
+                    .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless)
+                    .help("增加访达收藏…")
+                    .padding(.top, 9)
+            }
+            .contentShape(Rectangle())
+            if favorites.items.isEmpty {
+                Text(favorites.error ?? "访达中没有可显示的文件夹收藏")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+            }
+            ForEach(favorites.items) { favorite in
+                FinderFavoriteRow(
+                    favorite: favorite,
+                    selected: selectedFinderFavoritePath == favorite.id,
+                    fileTheme: browser.selectedFileIconTheme,
+                    customIcon: browser.settings.sidebarIconImage(for: SidebarIconItem.finderFavoriteID(favorite.id),
+                                                                 theme: browser.selectedFileIconTheme,
+                                                                 light: colorScheme == .light),
+                    onSelect: {
+                        selectedFinderFavoritePath = favorite.id
+                        browser.go(favorite.url, startsBrowseRoot: true)
+                    },
+                    onRename: { name in
+                        do { try favorites.rename(favorite, to: name) }
+                        catch { showError("无法重命名访达收藏", error.localizedDescription) }
+                    },
+                    onRemove: {
+                        do { try favorites.remove(favorite) }
+                        catch { showError("无法移除访达收藏", error.localizedDescription) }
+                    },
+                    onMove: { sourcePath, after in
+                        guard let source = favorites.items.first(where: { $0.id == sourcePath }) else { return }
+                        do { try favorites.move(source, beside: favorite, after: after) }
+                        catch { showError("无法移动访达收藏", error.localizedDescription) }
+                    }
+                )
+            }
         }
     }
 

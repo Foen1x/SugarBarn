@@ -2,6 +2,10 @@ import AppKit
 import FileCore
 import Observation
 
+extension Notification.Name {
+    static let sugarBarnFileSortChanged = Notification.Name("SugarBarnFileSortChanged")
+}
+
 enum Startup: String, CaseIterable, Codable, Identifiable {
     case home = "主页", folder = "指定目录", workspace = "上次工作区"
     var id: Self { self }
@@ -16,16 +20,17 @@ enum NewTabLocation: String, CaseIterable, Identifiable, Codable {
 }
 
 enum SidebarSection: String, CaseIterable, Codable {
-    case home, quickAccess, smartFolders, libraries, remote, directoryTree, network, cloud, locations
+    case home, quickAccess, finderFavorites, smartFolders, libraries, remote, directoryTree, network, cloud, locations
 
     static let defaultOrder: [Self] = [
-        .quickAccess, .smartFolders, .libraries, .remote, .directoryTree, .cloud, .locations, .network
+        .quickAccess, .finderFavorites, .smartFolders, .libraries, .remote, .directoryTree, .cloud, .locations, .network
     ]
 
     var title: String {
         switch self {
         case .home: "主页"
         case .quickAccess: "快速访问"
+        case .finderFavorites: "访达收藏"
         case .smartFolders: "搜索结果集"
         case .libraries: "项目资料库"
         case .remote: "远程位置"
@@ -79,12 +84,14 @@ enum TabCacheLifetime: Int, Codable, CaseIterable, Identifiable {
 }
 
 struct Preferences: Codable {
+    static let tabBarRowOptions = 1...3
+
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case startup, startupFolder, newTabLocation, newTabFolder, tabCacheLifetime, collapsesSearchField
+        case startup, startupFolder, newTabLocation, newTabFolder, tabCacheLifetime, tabBarRows, collapsesSearchField
         case recordsClipboardHistory, showsRecentFoldersDuringDrag, quickAccessOrder, hiddenQuickAccess
         case shortcuts, keys, terminalShortcut, actionSearchShortcut, externalDiffTool, hidden, extensions, checkboxes
         case appIcon, theme, fileIconTheme, detailColumns, cachesFolderSizes, hiddenSidebarSections, sidebarSectionOrder
-        case sidebarItemIcons, showsDualBrowseRoot
+        case sidebarItemIcons, showsDualBrowseRoot, fileSort, fileSortAscending, fileSortColumn
     }
 
     var startup: Startup = .folder
@@ -92,6 +99,7 @@ struct Preferences: Codable {
     var newTabLocation: NewTabLocation?
     var newTabFolder: LocationReference?
     var tabCacheLifetime: TabCacheLifetime?
+    var tabBarRows: Int?
     var collapsesSearchField: Bool?
     var recordsClipboardHistory: Bool?
     var showsRecentFoldersDuringDrag: Bool?
@@ -110,6 +118,9 @@ struct Preferences: Codable {
     var theme: AppTheme?
     var fileIconTheme: FileIconTheme? = .vscodeIcons
     var detailColumns: Set<DetailColumn>?
+    var fileSort: DirectorySort?
+    var fileSortAscending: Bool?
+    var fileSortColumn: DetailColumn?
     var cachesFolderSizes: Bool?
     var hiddenSidebarSections: Set<SidebarSection>?
     var sidebarSectionOrder: [SidebarSection]?
@@ -124,6 +135,10 @@ struct Preferences: Codable {
     var selectedAppIcon: AppIcon { appIcon ?? .sugarBarn }
     var selectedTheme: AppTheme { theme ?? .standard }
     var selectedFileIconTheme: FileIconTheme { fileIconTheme ?? .vscodeIcons }
+    var maximumTabBarRows: Int {
+        let options = Self.tabBarRowOptions
+        return min(options.upperBound, max(options.lowerBound, tabBarRows ?? options.lowerBound))
+    }
     var searchFieldCollapses: Bool { collapsesSearchField ?? true }
     var clipboardHistoryEnabled: Bool { recordsClipboardHistory ?? true }
     var recentFolderDropEnabled: Bool { showsRecentFoldersDuringDrag ?? true }
@@ -169,6 +184,8 @@ struct PaneViewSnapshot: Codable {
     var sortsByRecentAccess: Bool? = nil
     var sortColumn: DetailColumn? = nil
     var directoryTreeOrder: DirectoryTreeOrder? = nil
+    var listLayout: FileListLayout? = nil
+    var thumbnailScale: ThumbnailScale? = nil
 }
 
 struct NamedWorkspace: Identifiable, Codable {
@@ -191,10 +208,16 @@ struct SmartFolder: Identifiable, Codable, Equatable {
 final class Library {
     static let shared = Library()
     @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private var finishedLoading = false
 
     var settings = Preferences() {
         didSet {
             save(settings, "settings")
+            guard finishedLoading else { return }
+            if settings.fileSort != oldValue.fileSort || settings.fileSortAscending != oldValue.fileSortAscending
+                || settings.fileSortColumn != oldValue.fileSortColumn {
+                NotificationCenter.default.post(name: .sugarBarnFileSortChanged, object: nil)
+            }
             if settings.shortcut(for: "clipboardHistory") != oldValue.shortcut(for: "clipboardHistory") {
                 ClipboardHotKey.shared.update(settings.shortcut(for: "clipboardHistory"))
             }
@@ -292,6 +315,7 @@ final class Library {
                 }
             }
         }
+        finishedLoading = true
     }
 
     var standardDirectories: [(String, URL, String)] {

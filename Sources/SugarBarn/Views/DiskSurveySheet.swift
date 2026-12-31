@@ -252,7 +252,7 @@ struct DiskSurveySheet: View {
                 if undoID != nil {
                     browser.operations.notice = OperationNotice(title: "已将 \(value.removed.count) 个重复文件移入废纸篓")
                 }
-                browser.refreshAll()
+                DirectoryChanges.shared.submit(DirectoryChange(paths: value.removed.map(\.original), immediate: true))
             } catch {
                 self.error = error.localizedDescription
             }

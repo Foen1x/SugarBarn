@@ -409,14 +409,30 @@ private struct AddressField: NSViewRepresentable {
     }
 }
 
+private struct ToolbarContentIdentity: Hashable {
+    let pane: UUID
+    let selection: Set<String>
+    let remoteSelection: Set<RemotePath>
+    let directory: URL?
+    let commands: [[String]]
+}
+
 struct CommandBar: View {
     let browser: Browser
 
     var body: some View {
         let commands = browser.toolbarCommands()
+        let pane = browser.pane
+        let identity = ToolbarContentIdentity(
+            pane: pane.id, selection: pane.selection, remoteSelection: pane.remoteSelection, directory: pane.directory,
+            commands: commands.keys.sorted().compactMap { key in
+                commands[key].map { [key, $0.title, $0.reason ?? "", $0.detail ?? "", $0.hint, $0.icon, String($0.selected)] }
+            }
+        )
         let stored = browser.library.effectiveToolbar(workspaceID: browser.workspaceID)
         let layout = ToolbarLayout(style: stored.style, items: stored.items.filter {
             $0.kind != .command || ($0.key.flatMap { commands[$0] } != nil)
+                || ($0.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) != nil)
         })
         GeometryReader { geometry in
             let fitted = layout.fitted(to: geometry.size.width, split: browser.tab.split)
@@ -424,7 +440,9 @@ struct CommandBar: View {
                 ForEach(fitted.visible) { item in
                     switch item.kind {
                     case .command:
-                        if let key = item.key, let command = commands[key] {
+                        if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
+                            ToolbarLayoutButtons(group: group, style: layout.style, commands: commands)
+                        } else if let key = item.key, let command = commands[key] {
                             let width = layout.width(of: item)
                             if key == "folder", let text = commands["text"] {
                                 HStack(spacing: 0) {
@@ -448,7 +466,14 @@ struct CommandBar: View {
                         menu.autoenablesItems = false
                         let hasText = fitted.overflow.contains { $0.key == "text" }
                         for item in fitted.overflow {
-                            if let key = item.key, let command = commands[key] {
+                            if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
+                                let heading = NSMenuItem(title: group.name, action: nil, keyEquivalent: "")
+                                heading.isEnabled = false
+                                menu.addItem(heading)
+                                for key in group.keys {
+                                    if let command = commands[key] { menu.addItem(ActionMenuItem(command)) }
+                                }
+                            } else if let key = item.key, let command = commands[key] {
                                 menu.addItem(ActionMenuItem(command))
                                 if key == "folder", !hasText, let text = commands["text"] {
                                     menu.addItem(ActionMenuItem(text))
@@ -470,6 +495,7 @@ struct CommandBar: View {
                 .buttonStyle(AppButtonStyle.plain)
                 .accessibilityLabel("自定工具栏").help("自定工具栏")
             }
+            .id(identity)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .contextMenu {
@@ -504,6 +530,43 @@ struct CommandBar: View {
         .accessibilityLabel(command.title)
         .accessibilityAddTraits(command.selected ? .isSelected : [])
         .help(description)
+    }
+}
+
+struct ToolbarLayoutButtons: View {
+    let group: ToolbarLayoutGroup
+    let style: ToolbarLayout.Style
+    let commands: [String: FileCommand]
+    var preview = false
+
+    var body: some View {
+        HStack(spacing: ToolbarLayoutGroup.spacing) {
+            VStack(spacing: 1) {
+                ForEach(Array(group.title).map(String.init), id: \.self) { Text($0) }
+            }
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: ToolbarLayoutGroup.labelWidth)
+            .accessibilityHidden(true)
+            ForEach(group.keys, id: \.self) { key in
+                let command = commands[key]
+                let title = toolbarButtonTitle(key, commandTitle: command?.title ?? toolbarCommandName(key))
+                let enabled = command?.enabled ?? true
+                Button { command?.perform() } label: {
+                    ToolbarButtonLabel(title: title, icon: toolbarCommandIcon(key), width: group.buttonWidth(for: key, style: style))
+                        .modifier(ToolbarHover(selected: command?.selected == true))
+                }
+                .buttonStyle(AppButtonStyle.plain)
+                .disabled(preview || !enabled)
+                .opacity(enabled ? 1 : 0.52)
+                .accessibilityLabel(group.name + " · " + title)
+                .accessibilityAddTraits(command?.selected == true ? .isSelected : [])
+                .help([group.name + " · " + title, command?.reason, command?.hint].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
+            }
+        }
+        .frame(width: group.width(style: style))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(group.name)
     }
 }
 

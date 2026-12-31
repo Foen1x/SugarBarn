@@ -15,32 +15,56 @@ final class DirectoryOutline {
     private final class Branch {
         let url: URL
         var listing: Listing?
+        let pendingListing = Listing(entries: [])
         var read: Task<Void, Never>?
         var watcher: DirectoryEvents?
+        var watchSetup: Task<Void, Never>?
+        var lease: DirectoryChanges.Subscription?
+        var unsorted: [FileEntry]?
+        var dates: [DirectoryTreeOrder.Criterion: [String: Date]] = [:]
+        var sortedBy: DirectoryTreeOrder?
+        var root: DirectoryEventRoot?
+        var schedule: DirectoryRefreshSchedule?
         var error: String?
         var valid = false
 
         init(_ url: URL) { self.url = url }
-        deinit { read?.cancel() }
+        deinit { read?.cancel(); watchSetup?.cancel() }
     }
 
     @ObservationIgnored private var branches: [String: Branch] = [:]
     @ObservationIgnored private var expanded: Set<String> = []
     @ObservationIgnored private var closed: [String] = []
     @ObservationIgnored private var showHidden = false
-    @ObservationIgnored private var reader: Reader
+    @ObservationIgnored private var reader: Reader?
+    @ObservationIgnored private var order = DirectoryTreeOrder()
+    @ObservationIgnored private let foldersOnly: Bool
+    @ObservationIgnored private var subscription: DirectoryChanges.Subscription?
+    @ObservationIgnored private var pressure: DispatchSourceMemoryPressure?
+    @ObservationIgnored var foldersSortByDate = false
     @ObservationIgnored var didChange: ((String?) -> Void)?
     private(set) var revision = 0
+    private(set) var changedPath: String?
 
-    init(reader: @escaping Reader = { url, hidden, cancel in
-        try DirectoryReader.entries(in: url, showHidden: hidden, cancel: cancel, includeDetailMetadata: false)
-    }) {
+    init(foldersOnly: Bool = false, reader: Reader? = nil) {
         self.reader = reader
+        self.foldersOnly = foldersOnly
+        subscription = DirectoryChanges.shared.subscribe { [weak self] change in
+            guard let self else { return false }
+            self.invalidate(change)
+            return true
+        }
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.clearClosed() }
+        }
+        pressure.resume()
+        self.pressure = pressure
     }
 
     var listings: [String: Listing] {
         Dictionary(uniqueKeysWithValues: expanded.map { path in
-            (path, branches[path]?.listing ?? Listing(entries: []))
+            (path, branches[path]?.listing ?? branches[path]?.pendingListing ?? Listing(entries: []))
         })
     }
     var cachedVersions: Set<UUID> {
@@ -64,6 +88,8 @@ final class DirectoryOutline {
             if !branch.valid {
                 branch.listing = nil
                 load(branch, reportError: reportError)
+            } else if foldersOnly, reader == nil, branch.sortedBy != order {
+                sortBranch(branch)
             }
         } else {
             guard expanded.contains(path) else { return }
@@ -87,6 +113,7 @@ final class DirectoryOutline {
         suspend()
         branches.removeAll()
         expanded.removeAll()
+        changedPath = nil
         revision += 1
     }
 
@@ -95,6 +122,12 @@ final class DirectoryOutline {
         for branch in branches.values {
             cancelRead(branch)
             branch.watcher = nil
+            branch.watchSetup?.cancel()
+            branch.watchSetup = nil
+            branch.lease = nil
+            branch.schedule?.cancel()
+            branch.schedule = nil
+            branch.root = nil
             branch.valid = false
         }
     }
@@ -106,13 +139,28 @@ final class DirectoryOutline {
         clearClosed()
         for path in expanded {
             guard let branch = branches[path] else { continue }
-            if optionsChanged { branch.listing = nil }
+            if optionsChanged {
+                branch.listing = nil
+                branch.unsorted = nil
+            }
+            branch.dates = [:]
             branch.valid = false
             if branch.watcher == nil { watch(branch) }
-            load(branch)
+            load(branch, force: true)
         }
+        changedPath = nil
         revision += 1
         if optionsChanged && !expanded.isEmpty { didChange?(nil) }
+    }
+
+    func setOrder(_ order: DirectoryTreeOrder) {
+        guard self.order != order else { return }
+        self.order = order
+        foldersSortByDate = order.criterion != .name
+        for path in expanded {
+            guard let branch = branches[path] else { continue }
+            if branch.unsorted != nil, branch.valid { sortBranch(branch) }
+        }
     }
 
     private func clearClosed() {
@@ -134,55 +182,147 @@ final class DirectoryOutline {
     }
 
     private func changed(_ path: String) {
+        changedPath = path
         revision += 1
         didChange?(path)
     }
 
-    private func watch(_ branch: Branch) {
-        let path = branch.url.resolvingSymlinksInPath().path
-        let depth = (path as NSString).pathComponents.count
-        branch.watcher = DirectoryEvents(path: path, events: { [weak self, weak branch] paths in
-            guard paths?.contains(where: { ($0 as NSString).pathComponents.count <= depth + 1 }) ?? true else { return }
-            Task { @MainActor in
-                guard let self, let branch, branch.watcher != nil, self.branches[branch.url.path] === branch else { return }
-                branch.valid = false
-                if self.expanded.contains(branch.url.path) {
-                    self.load(branch)
-                } else {
-                    self.closed.removeAll { $0 == branch.url.path }
-                    self.branches.removeValue(forKey: branch.url.path)
-                }
-            }
-        })
+    func invalidate(_ change: DirectoryChange) {
+        for branch in Array(branches.values) {
+            guard let root = branch.root else { continue }
+            let matched = change.matching(root, recursive: foldersOnly && foldersSortByDate)
+            guard !matched.paths.isEmpty || !matched.roots.isEmpty else { continue }
+            invalidate(branch, change: matched)
+        }
     }
 
-    private func load(_ branch: Branch, reportError: Bool = false) {
+    private func invalidate(_ branch: Branch, change: DirectoryChange) {
+        let path = branch.url.path
+        branch.valid = false
+        branch.dates = [:]
+        if expanded.contains(path) {
+            branch.schedule?.submit(change)
+        } else {
+            closed.removeAll { $0 == path }
+            branches.removeValue(forKey: path)
+        }
+    }
+
+    private func watch(_ branch: Branch) {
+        branch.watchSetup?.cancel()
+        let url = branch.url
+        branch.watchSetup = Task { [weak self, weak branch] in
+            let root = await Task.detached(priority: .userInitiated) { DirectoryEventRoot(url) }.value
+            guard !Task.isCancelled, let root, let self, let branch, self.branches[url.path] === branch else { return }
+            self.installWatch(for: branch, root: root)
+        }
+    }
+
+    private func installWatch(for branch: Branch, root: DirectoryEventRoot) {
+        branch.root = root
+        let schedule = DirectoryRefreshSchedule(ready: { [weak branch] in branch?.read == nil },
+                                                    perform: { [weak self, weak branch] change in
+            guard let self, let branch, self.expanded.contains(branch.url.path) else { return }
+            if !change.roots.isEmpty {
+                branch.watcher = nil
+                branch.lease = nil
+                self.watch(branch)
+            }
+            self.load(branch)
+        })
+        branch.schedule = schedule
+        branch.watcher = DirectoryEvents(root: root) { [weak self, weak branch, weak schedule] events in
+            Task { @MainActor in
+                guard let self, let branch, let schedule, branch.schedule === schedule, branch.watcher != nil,
+                      self.branches[branch.url.path] === branch else { return }
+                let relevant = events.filter { event in
+                    guard self.foldersOnly, !event.needsRescan else { return true }
+                    return !event.isFile || self.foldersSortByDate
+                }
+                let change = DirectoryChange(events: relevant, root: root)
+                    .matching(root, recursive: self.foldersOnly && self.foldersSortByDate)
+                guard !change.paths.isEmpty || !change.roots.isEmpty else { return }
+                DirectoryListingStore.shared.invalidate(change)
+                self.invalidate(branch, change: change)
+            }
+        }
+        if branch.watcher != nil { branch.lease = DirectoryListingStore.shared.watching(root) }
+    }
+
+    private func load(_ branch: Branch, reportError: Bool = false, force: Bool = false) {
         cancelRead(branch)
         branch.error = nil
         let url = branch.url
         let hidden = showHidden
         let reader = reader
+        let scope: DirectoryListingStore.Scope = foldersOnly ? .folders : .listing
+        let watchSetup = branch.watchSetup
         branch.read = Task { [weak self, weak branch] in
-            let cancel = CancellationFlag()
-            let result = await withTaskCancellationHandler {
-                await Task.detached(priority: .userInitiated) {
-                    Result { try reader(url, hidden, cancel) }
-                }.value
-            } onCancel: {
-                cancel.cancel()
+            await watchSetup?.value
+            guard !Task.isCancelled else { return }
+            let result: Result<[FileEntry], Error>
+            do {
+                if let reader {
+                    let cancel = CancellationFlag()
+                    let entries = try await withTaskCancellationHandler {
+                        try await Task.detached(priority: .userInitiated) { try reader(url, hidden, cancel) }.value
+                    } onCancel: {
+                        cancel.cancel()
+                    }
+                    result = .success(entries)
+                } else {
+                    let snapshot = try await DirectoryListingStore.shared.fetch(url, hidden: hidden, scope: scope, force: force)
+                    result = .success(snapshot.entries)
+                }
+            } catch {
+                result = .failure(error)
             }
-            guard !Task.isCancelled, let self, let branch, self.branches[url.path] === branch else { return }
+            guard !Task.isCancelled, let self, let branch, self.branches[url.path] === branch,
+                  self.expanded.contains(url.path) else { return }
             branch.read = nil
             switch result {
             case .success(let entries):
-                branch.listing = Listing(entries: entries)
-                branch.valid = true
+                branch.valid = branch.watcher != nil && branch.schedule?.hasPending != true
+                if self.foldersOnly, reader == nil {
+                    branch.unsorted = entries
+                    self.sortBranch(branch)
+                } else if branch.listing.map({ Set($0.entries) }) != Set(entries) {
+                    branch.listing = Listing(entries: entries)
+                }
             case .failure(let error):
                 branch.listing = nil
+                branch.unsorted = nil
                 branch.error = error.localizedDescription
                 if reportError { showError("无法展开目录", error.localizedDescription) }
             }
-            self.changed(url.path)
+            if !self.foldersOnly || reader != nil || branch.error != nil { self.changed(url.path) }
+            branch.schedule?.drain()
+        }
+    }
+
+    private func sortBranch(_ branch: Branch) {
+        guard let entries = branch.unsorted else { return }
+        let order = order
+        let known = branch.dates[order.criterion]
+        let path = branch.url.path
+        branch.read?.cancel()
+        branch.read = Task { [weak self, weak branch] in
+            let result = await Task.detached(priority: .userInitiated) {
+                let dates = known ?? order.dates(for: entries)
+                return (dates, order.sorted(entries, dates: dates))
+            }.value
+            guard !Task.isCancelled, let self, let branch, self.branches[path] === branch,
+                  self.expanded.contains(path), self.order == order else { return }
+            branch.read = nil
+            if branch.schedule?.hasPending == true {
+                branch.schedule?.drain()
+                return
+            }
+            branch.dates[order.criterion] = result.0
+            branch.sortedBy = order
+            if branch.listing?.entries != result.1 { branch.listing = Listing(entries: result.1) }
+            self.changed(path)
+            branch.schedule?.drain()
         }
     }
 }

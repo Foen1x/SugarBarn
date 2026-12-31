@@ -108,17 +108,21 @@ struct ToolbarEditor: View {
                         .frame(width: draft.width(of: item, compressed: state.compressed))
                 case .flexibleSpace: Spacer(minLength: draft.width(of: item, compressed: state.compressed))
                 case .command:
-                    let command = item.key.flatMap { commands[$0] }
-                    let title = command?.title ?? label(item)
-                    let width = draft.width(of: item)
-                    HStack(spacing: 0) {
-                        ToolbarButtonLabel(title: toolbarButtonTitle(item.key, commandTitle: title),
-                                           icon: command?.icon ?? toolbarCommandIcon(item.key),
-                                           width: item.key == "folder" ? width - ToolbarLayout.newMenuWidth : width)
-                            .opacity(command?.enabled == false ? 0.52 : 1)
-                            .help(title)
-                        if item.key == "folder" {
-                            ToolbarButtonLabel(title: "选项", icon: "chevron.down", width: ToolbarLayout.newMenuWidth)
+                    if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
+                        ToolbarLayoutButtons(group: group, style: draft.style, commands: commands, preview: true)
+                    } else {
+                        let command = item.key.flatMap { commands[$0] }
+                        let title = command?.title ?? label(item)
+                        let width = draft.width(of: item)
+                        HStack(spacing: 0) {
+                            ToolbarButtonLabel(title: toolbarButtonTitle(item.key, commandTitle: title),
+                                               icon: command?.icon ?? toolbarCommandIcon(item.key),
+                                               width: item.key == "folder" ? width - ToolbarLayout.newMenuWidth : width)
+                                .opacity(command?.enabled == false ? 0.52 : 1)
+                                .help(title)
+                            if item.key == "folder" {
+                                ToolbarButtonLabel(title: "选项", icon: "chevron.down", width: ToolbarLayout.newMenuWidth)
+                            }
                         }
                     }
                 }

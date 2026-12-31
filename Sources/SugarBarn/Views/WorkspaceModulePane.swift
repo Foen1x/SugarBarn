@@ -15,7 +15,7 @@ struct WorkspaceModulePane: View {
                 VStack(spacing: 0) {
                     header
                     if let entry = browser.pane.selected.first, !entry.browsable, !entry.isLink {
-                        InlineWorkspacePreview(url: entry.url, revision: browser.pane.listingRevision)
+                        InlineWorkspacePreview(url: entry.url, revision: browser.pane.contentVersion(for: entry))
                     } else {
                         ContentUnavailableView("选择要预览的文件", systemImage: "eye").font(.caption)
                     }
@@ -54,13 +54,13 @@ struct WorkspaceModulePane: View {
     }
 }
 
-private struct InlineWorkspacePreview: NSViewRepresentable {
+struct InlineWorkspacePreview: NSViewRepresentable {
     let url: URL
-    let revision: Int
+    let revision: Pane.ContentVersion
 
     final class Coordinator {
         var url: URL?
-        var revision: Int?
+        var revision: Pane.ContentVersion?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -69,6 +69,8 @@ private struct InlineWorkspacePreview: NSViewRepresentable {
         guard let view = QLPreviewView(frame: .zero, style: .normal) else {
             return NSTextField(labelWithString: "快速查看不可用")
         }
+        // SwiftUI owns teardown in dismantleNSView, including on window close.
+        view.shouldCloseWithWindow = false
         view.autostarts = true
         return view
     }
@@ -79,6 +81,7 @@ private struct InlineWorkspacePreview: NSViewRepresentable {
         if state.url != url {
             view.previewItem = url as NSURL
         } else if state.revision != revision {
+            DirectoryMetrics.event("Preview Refresh")
             view.refreshPreviewItem()
         }
         state.url = url

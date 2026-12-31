@@ -38,6 +38,9 @@ struct StackPanel: View {
                         if let reason = item.reason { Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(reason) }
                         Button("从暂存区移除", systemImage: "minus.circle") { browser.operations.removeFromStack(item.id) }.labelStyle(.iconOnly)
                     }
+                    .onDrag {
+                        NSItemProvider(object: item.location.url as NSURL)
+                    }
                     .modifier(KeyboardContextMenu { browser.configuredMenu(.stack, defaults: browser.stackMenu(item)) })
                 }.listStyle(.plain)
             }
@@ -472,6 +475,7 @@ struct InformationPanel: View {
     let browser: Browser
     let entry: FileEntry
     @Environment(\.dismiss) private var dismiss
+    @State private var applicationRequest: OpenApplicationRequest?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -486,11 +490,15 @@ struct InformationPanel: View {
                 LabeledContent("位置", value: entry.url.path)
             }.textSelection(.enabled)
             HStack {
-                Button("选择打开方式…") { dismiss(); browser.openWith(entry) }.disabled(entry.browsable)
+                Button("选择本次打开方式…") {
+                    applicationRequest = OpenApplicationRequest(entry: entry, setsDefault: false)
+                }.disabled(entry.browsable)
                 Button("打开") { dismiss(); browser.open([entry]) }
                 Spacer()
                 Button("关闭") { dismiss(); browser.focusOrReport(.files) }.keyboardShortcut(.cancelAction)
             }
-        }.padding(17).frame(width: 470)
+        }
+        .padding(17).frame(width: 470)
+        .sheet(item: $applicationRequest) { OpenApplicationSheet(browser: browser, request: $0) }
     }
 }

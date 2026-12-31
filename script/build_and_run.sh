@@ -111,11 +111,12 @@ cat > "$contents/Info.plist" <<PLIST
   </array>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSAppleEventsUsageDescription</key><string>SugarBarn 需要控制访达，以显示所选项目的系统简介窗口。</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 PLIST
-/usr/bin/codesign --force --sign - "$app"
+/usr/bin/codesign --force --sign - --entitlements "$root/script/SugarBarn.entitlements" "$app"
 
 case "$mode" in
   --build) printf '%s\n' "$app" ;;

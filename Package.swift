@@ -14,10 +14,11 @@ let package = Package(
     ],
     targets: [
         .systemLibrary(name: "CLibArchive"),
+        .target(name: "FinderFavoritesBridge"),
         .target(name: "FileCore", dependencies: ["CLibArchive"]),
         .executableTarget(
             name: "SugarBarn",
-            dependencies: ["FileCore", .product(name: "SwiftTerm", package: "SwiftTerm"), "TOMLKit"],
+            dependencies: ["FileCore", "FinderFavoritesBridge", .product(name: "SwiftTerm", package: "SwiftTerm"), "TOMLKit"],
             resources: [.copy("Resources/AppIcons"), .copy("Resources/FileIconThemes")]
         ),
         .executableTarget(name: "SugarBarnAskPass", dependencies: ["FileCore"]),

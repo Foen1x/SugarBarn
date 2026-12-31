@@ -234,7 +234,21 @@ final class RemoteTransfers {
             }
             self.flag = nil
             activeID = nil
-            OperationCenter.shared.revision += 1
+            if let completed = items.first(where: { $0.id == id }) {
+                var paths: [URL] = []
+                if let destination = completed.localDestination { paths.append(destination) }
+                if completed.direction == .upload, completed.kind == .move, completed.didPublish {
+                    paths.append(completed.local.url)
+                }
+                var change = DirectoryChange(paths: paths, immediate: true)
+                if completed.direction == .upload, let parent = completed.remoteDestination?.parent() {
+                    change.remoteParentsByConnection[completed.connectionID, default: []].insert(parent)
+                } else if completed.direction == .download, completed.kind == .move, completed.didPublish,
+                          let parent = completed.remote.parent() {
+                    change.remoteParentsByConnection[completed.connectionID, default: []].insert(parent)
+                }
+                DirectoryChanges.shared.submit(change)
+            }
             start()
         }
     }

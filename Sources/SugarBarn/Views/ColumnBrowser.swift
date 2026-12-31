@@ -64,6 +64,9 @@ private struct AncestorColumn: View {
     @State private var unavailable = false
     @State private var watcher: DirectoryEvents?
     @State private var changes = 0
+    @State private var subscription: DirectoryChanges.Subscription?
+    @State private var lease: DirectoryChanges.Subscription?
+    @State private var schedule: DirectoryRefreshSchedule?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -88,6 +91,7 @@ private struct AncestorColumn: View {
                                 guard let current = try? FileEntry(URL(fileURLWithPath: file.url.path)),
                                       current.browsable == file.browsable else {
                                     showError("项目已变更", file.url.path)
+                                    DirectoryListingStore.shared.invalidate(DirectoryChange(roots: [directory]))
                                     changes += 1
                                     return
                                 }
@@ -100,9 +104,7 @@ private struct AncestorColumn: View {
                                         .resizable().frame(width: 17, height: 17)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(file.displayName(showExtensions: browser.settings.extensions)).lineLimit(1)
-                                        if let cloud = file.cloudStatus {
-                                            Text(cloud.rawValue).font(.caption2).foregroundStyle(.secondary)
-                                        }
+                                        ColumnCloudStatus(file: file)
                                     }
                                     Spacer(minLength: 0)
                                     if file.browsable { Image(systemName: "chevron.right").font(.caption2) }
@@ -128,19 +130,21 @@ private struct AncestorColumn: View {
         .background(ContextPaneActivation { browser.activate(pane) })
         .accessibilityLabel("分栏 · \(directory.lastPathComponent)")
         .onAppear { watchDirectory() }
-        .onDisappear { watcher = nil }
-        .onChange(of: browser.library.volumeRevision) { _, _ in watchDirectory() }
-        .task(id: Refresh(hidden: browser.settings.hidden, revision: browser.operations.revision,
-                          changes: changes, volumes: browser.library.volumeRevision)) {
+        .onDisappear { watcher = nil; subscription = nil; lease = nil; schedule?.cancel(); schedule = nil }
+        .onChange(of: browser.library.volumeRevision) { _, _ in
+            DirectoryListingStore.shared.invalidate(DirectoryChange(roots: [directory]))
+            watchDirectory()
+        }
+        .task(id: Refresh(hidden: browser.settings.hidden, changes: changes, volumes: browser.library.volumeRevision)) {
             let directory = directory
             let hidden = browser.settings.hidden
             do {
-                let updated = try await Task.detached(priority: .userInitiated) {
-                    let entries = try DirectoryReader.entries(in: directory, showHidden: hidden)
-                    return DirectorySort.name.order(entries, ascending: true)
+                let snapshot = try await DirectoryListingStore.shared.fetch(directory, hidden: hidden)
+                let updated = await Task.detached(priority: .userInitiated) {
+                    DirectorySort.name.order(snapshot.entries, ascending: true)
                 }.value
                 try Task.checkCancellation()
-                rows = updated
+                if rows != updated { rows = updated }
                 unavailable = false
             } catch {
                 if !Task.isCancelled { unavailable = true }
@@ -149,7 +153,29 @@ private struct AncestorColumn: View {
     }
 
     private func watchDirectory() {
-        watcher = DirectoryEvents(path: directory.path) { changes += 1 }
+        watcher = nil
+        lease = nil
+        subscription = nil
+        schedule?.cancel()
+        guard let root = DirectoryEventRoot(directory) else { return }
+        let scheduler = DirectoryRefreshSchedule { change in
+            if !change.paths.isEmpty || !change.roots.isEmpty { changes += 1 }
+        }
+        schedule = scheduler
+        watcher = DirectoryEvents(root: root) { [weak scheduler] events in
+            let change = DirectoryChange(events: events, root: root).matching(root, recursive: false)
+            Task { @MainActor in
+                guard let scheduler, schedule === scheduler else { return }
+                DirectoryListingStore.shared.invalidate(change)
+                scheduler.submit(change)
+            }
+        }
+        if watcher != nil { lease = DirectoryListingStore.shared.watching(root) }
+        subscription = DirectoryChanges.shared.subscribe { [weak scheduler] change in
+            guard let scheduler, schedule === scheduler else { return false }
+            scheduler.submit(change.matching(root, recursive: false))
+            return true
+        }
     }
 
     private func navigate(_ url: URL, selecting: Set<String> = []) {
@@ -159,8 +185,29 @@ private struct AncestorColumn: View {
 
     private struct Refresh: Hashable {
         let hidden: Bool
-        let revision: Int
         let changes: Int
         let volumes: Int
+    }
+}
+
+private struct ColumnCloudStatus: View {
+    let file: FileEntry
+    @State private var status: CloudFileStatus?
+
+    var body: some View {
+        Group {
+            if let status { Text(status.rawValue).font(.caption2).foregroundStyle(.secondary) }
+        }
+        .task(id: file) {
+            status = nil
+            while !Task.isCancelled {
+                let queried = await CloudStatusCache.shared.status(for: file)
+                guard !Task.isCancelled else { return }
+                if status != queried { status = queried }
+                guard let queried else { return }
+                do { try await Task.sleep(for: queried == .downloading ? .seconds(2) : .seconds(10)) }
+                catch { return }
+            }
+        }
     }
 }

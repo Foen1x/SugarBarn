@@ -1,6 +1,7 @@
 import AppKit
 import FileCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DirectoryTreeOrder: Codable, Equatable, Sendable {
     enum Criterion: String, Codable, CaseIterable, Sendable {
@@ -19,39 +20,57 @@ struct DirectoryTreeOrder: Codable, Equatable, Sendable {
     var criterion = Criterion.name
     var ascending = true
 
-    var reader: DirectoryOutline.Reader {
-        { url, hidden, cancel in
-            let dateKey: URLResourceKey?
-            switch criterion {
-            case .name: dateKey = nil
-            case .created: dateKey = .creationDateKey
-            case .modified: dateKey = .contentModificationDateKey
-            case .accessed: dateKey = .contentAccessDateKey
-            }
-            let folders = try DirectoryReader.folders(in: url, showHidden: hidden, dateKey: dateKey, cancel: cancel)
-            if criterion == .name { return DirectorySort.name.order(folders, ascending: ascending) }
-            let names = folders.map(\.name)
-            let dates = folders.map { folder in
-                switch criterion {
-                case .name: Date.distantPast
-                case .created: folder.created ?? .distantPast
-                case .modified: folder.modified ?? .distantPast
-                case .accessed: folder.accessed ?? .distantPast
-                }
-            }
-            return folders.indices.sorted { left, right in
-                if dates[left] != dates[right] { return ascending ? dates[left] < dates[right] : dates[left] > dates[right] }
-                let comparison = names[left].localizedStandardCompare(names[right])
-                if comparison == .orderedSame { return folders[left].id < folders[right].id }
-                return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
-            }.map { folders[$0] }
+    private var dateKey: URLResourceKey? {
+        switch criterion {
+        case .name: nil
+        case .created: .creationDateKey
+        case .modified: .contentModificationDateKey
+        case .accessed: .contentAccessDateKey
         }
     }
+
+    var reader: DirectoryOutline.Reader {
+        { url, hidden, cancel in
+            let folders = try DirectoryReader.folders(in: url, showHidden: hidden, dateKey: dateKey, cancel: cancel)
+            let dates = Dictionary(uniqueKeysWithValues: folders.compactMap { folder in
+                let date: Date?
+                switch criterion {
+                case .name: date = nil
+                case .created: date = folder.created
+                case .modified: date = folder.modified
+                case .accessed: date = folder.accessed
+                }
+                return date.map { (folder.id, $0) }
+            })
+            return sorted(folders, dates: dates)
+        }
+    }
+
+    func dates(for folders: [FileEntry]) -> [String: Date] {
+        guard let key = dateKey else { return [:] }
+        return Dictionary(uniqueKeysWithValues: folders.compactMap { folder in
+            if criterion == .modified, let modified = folder.modified { return (folder.id, modified) }
+            guard let values = try? folder.url.resourceValues(forKeys: [key]),
+                  let value = values.allValues[key] as? Date else { return nil }
+            return (folder.id, value)
+        })
+    }
+
+    func sorted(_ folders: [FileEntry], dates: [String: Date]) -> [FileEntry] {
+        if criterion == .name { return DirectorySort.name.order(folders, ascending: ascending) }
+        return folders.sorted { lhs, rhs in
+            let left = dates[lhs.id] ?? .distantPast
+            let right = dates[rhs.id] ?? .distantPast
+            if left != right { return ascending ? left < right : left > right }
+            let comparison = lhs.name.localizedStandardCompare(rhs.name)
+            if comparison == .orderedSame { return lhs.id < rhs.id }
+            return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
+        }
+    }
+
 }
 
 struct DualBrowseView<Details: View>: View {
-    static var minimumWidth: CGFloat { 276 }
-
     let browser: Browser
     let pane: Pane
     let root: URL
@@ -85,7 +104,7 @@ struct DualBrowseView<Details: View>: View {
             .background(InitialDualBrowseDivider().accessibilityHidden(true))
 
             details()
-                .frame(minWidth: 150, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: pane.minimumListWidth, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
         }
     }
@@ -235,10 +254,12 @@ private struct FolderTree: View {
     var order = DirectoryTreeOrder()
     var showsRoot = true
     var reveal: ((String) -> Void)?
-    @State private var outline = DirectoryOutline(reader: DirectoryTreeOrder().reader)
+    @State private var outline = DirectoryOutline(foldersOnly: true)
     @State private var selectedPath: String?
     @State private var pendingReveal: String?
     @State private var revealRequest: String?
+    @State private var visibleRows: [Row] = []
+    @State private var renderedRevision: Int?
 
     private enum RowKind: Hashable {
         case folder
@@ -257,7 +278,8 @@ private struct FolderTree: View {
 
     var body: some View {
         let revision = outline.revision
-        ForEach(visibleRows) { row in
+        let displayed = visibleRows.isEmpty ? [Row(folder: root, depth: 0, kind: showsRoot ? .folder : .hiddenRoot)] : visibleRows
+        ForEach(displayed) { row in
             switch row.kind {
             case .folder:
                 FolderTreeRow(folder: row.folder, isRoot: row.folder.url == root.url, browser: browser, pane: pane,
@@ -285,13 +307,13 @@ private struct FolderTree: View {
             }
         }
         .onChange(of: order, initial: true) { _, order in
-            outline.refresh(showHidden: browser.settings.hidden, reader: order.reader)
+            outline.setOrder(order)
         }
         .onChange(of: browser.settings.hidden) { _, hidden in outline.refresh(showHidden: hidden) }
         .onChange(of: browser.library.volumeRevision) { _, _ in outline.refresh(showHidden: browser.settings.hidden) }
-        .onChange(of: browser.operations.revision) { _, _ in outline.refresh(showHidden: browser.settings.hidden) }
-        .onChange(of: showsRoot) { _, showsRoot in
+        .onChange(of: showsRoot, initial: true) { _, showsRoot in
             if !showsRoot { outline.setExpanded(root.url, expanded: true, showHidden: browser.settings.hidden) }
+            updateVisibleRows(force: true)
         }
         .onChange(of: pane?.directory, initial: true) { _, directory in
             guard let directory else {
@@ -309,7 +331,10 @@ private struct FolderTree: View {
             pendingReveal = path
             advanceReveal()
         }
-        .onChange(of: revision) { _, _ in advanceReveal() }
+        .onChange(of: revision) { _, _ in
+            updateVisibleRows()
+            advanceReveal()
+        }
         .task(id: revealRequest) {
             guard let path = revealRequest, showsRoot || path != root.url.path else { return }
             await Task.yield()
@@ -317,10 +342,32 @@ private struct FolderTree: View {
         }
     }
 
-    private var visibleRows: [Row] {
+    private func updateVisibleRows(force: Bool = false) {
+        let revision = outline.revision
+        if !force, renderedRevision == revision { return }
+        defer { renderedRevision = revision }
+        if !force, renderedRevision == revision - 1, let path = outline.changedPath,
+           let start = visibleRows.firstIndex(where: { row in
+               guard row.folder.url.path == path else { return false }
+               return row.kind == .folder || row.kind == .hiddenRoot
+           }) {
+            let row = visibleRows[start]
+            var end = start + 1
+            while end < visibleRows.count {
+                let next = visibleRows[end]
+                if row.kind == .hiddenRoot && path == root.url.path { end = visibleRows.count; break }
+                if next.depth <= row.depth { break }
+                end += 1
+            }
+            visibleRows.replaceSubrange(start..<end, with: rows(from: row.folder, depth: row.depth, showsFolder: row.kind == .folder))
+        } else {
+            visibleRows = rows(from: root, depth: 0, showsFolder: showsRoot)
+        }
+    }
+
+    private func rows(from root: FolderTreeRoot, depth: Int, showsFolder: Bool) -> [Row] {
         var rows: [Row] = []
         func append(_ folder: FolderTreeRoot, depth: Int, showFolder: Bool = true) {
-            // Keep the tree's lifecycle active while the invisible root has no loaded children.
             rows.append(Row(folder: folder, depth: depth, kind: showFolder ? .folder : .hiddenRoot))
             let path = folder.url.path
             guard outline.isExpanded(path) else { return }
@@ -331,7 +378,7 @@ private struct FolderTree: View {
                 append(FolderTreeRoot(url: child.url), depth: childDepth)
             }
         }
-        append(root, depth: 0, showFolder: showsRoot)
+        append(root, depth: depth, showFolder: showsFolder)
         return rows
     }
 
@@ -372,7 +419,11 @@ private struct FolderTreeRow: View {
             Button {
                 if let pane {
                     browser.activate(pane)
-                    if !selected || pane.hasSearch { browser.navigate(LocationReference(url), in: pane, focusFiles: false) }
+                    let event = NSApp.currentEvent
+                    let doubleClicked = event?.type == .leftMouseUp && event?.clickCount == 2
+                    if doubleClicked || !selected || pane.hasSearch {
+                        browser.navigate(LocationReference(url), in: pane, focusFiles: false, startsBrowseRoot: doubleClicked)
+                    }
                 } else {
                     browser.go(url, startsBrowseRoot: true)
                 }
@@ -388,6 +439,7 @@ private struct FolderTreeRow: View {
                 .contentShape(Rectangle())
                 .background(selected ? theme.selectionColor() : Color.clear, in: RoundedRectangle(cornerRadius: 4))
                 .onDrag { NSItemProvider(object: url as NSURL) }
+                .onDrop(of: [UTType.fileURL], delegate: FolderTreeDrop(browser: browser, target: url))
             }
             .buttonStyle(AppButtonStyle.plain)
             .focusable()
@@ -398,6 +450,41 @@ private struct FolderTreeRow: View {
             .modifier(DirectoryNodeMenu(browser: browser, url: url, pane: pane))
         }
         .padding(.vertical, 3)
+    }
+}
+
+private struct FolderTreeDrop: DropDelegate {
+    let browser: Browser
+    let target: URL
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard info.hasItemsConforming(to: [UTType.fileURL]), browser.canWrite(target) else {
+            return DropProposal(operation: .forbidden)
+        }
+        return DropProposal(operation: NSEvent.modifierFlags.contains(.option) ? .copy : .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let providers = info.itemProviders(for: [UTType.fileURL])
+        guard !providers.isEmpty, browser.canWrite(target) else { return false }
+        let copies = NSEvent.modifierFlags.contains(.option)
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in providers {
+                if let url = await fileURL(from: provider), url.isFileURL { urls.append(url) }
+            }
+            guard !urls.isEmpty,
+                  urls.allSatisfy({ (try? FileOperations.destinationAllowed(source: $0, directory: target)) != nil }) else { return }
+            let kind = copies ? .copy : FileOperations.defaultKind(sources: urls, target: target)
+            browser.transfer(urls, to: target, kind: kind)
+        }
+        return true
+    }
+
+    private func fileURL(from provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
+        }
     }
 }
 

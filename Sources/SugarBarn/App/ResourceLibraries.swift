@@ -24,7 +24,7 @@ struct ResourceLibrary: Identifiable, Codable, Equatable, Sendable {
                 continue
             }
             do {
-                let files = try DirectoryReader.entries(in: folder, showHidden: showHidden)
+                let files = try DirectoryReader.entries(in: folder, showHidden: showHidden, includeDetailMetadata: false)
                 entries += files.filter { seen.insert($0.id).inserted }
             } catch {
                 missing.append(member.url.path + " · " + error.localizedDescription)

@@ -5,9 +5,10 @@ import UniformTypeIdentifiers
 public struct FileEntry: Identifiable, Hashable, Sendable {
     static let listingKeys: Set<URLResourceKey> = [
         .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey,
-        .fileSizeKey, .contentModificationDateKey, .contentTypeKey, .isUbiquitousItemKey
+        .fileSizeKey, .contentModificationDateKey, .contentTypeKey
     ]
-    public static let keys = listingKeys.union([.totalFileAllocatedSizeKey, .creationDateKey, .contentAccessDateKey, .tagNamesKey])
+    fileprivate static let searchKeys = listingKeys.union([.isUbiquitousItemKey])
+    public static let keys = searchKeys.union([.totalFileAllocatedSizeKey, .creationDateKey, .contentAccessDateKey, .tagNamesKey])
 
     public let url: URL
     public let isDirectory: Bool
@@ -23,8 +24,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let contentType: UTType?
     public let type: String
     public let cloudStatus: CloudFileStatus?
-    public var id: String { url.path }
-    public var name: String { url.lastPathComponent }
+    public let id: String
+    public let name: String
     public var browsable: Bool { isDirectory && !isPackage }
 
     public init(_ url: URL) throws {
@@ -32,9 +33,11 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         try self.init(url, keys: Self.keys, typeNames: &typeNames)
     }
 
-    fileprivate init(_ url: URL, keys: Set<URLResourceKey>, typeNames: inout [UTType: String]) throws {
+    fileprivate init(_ url: URL, keys: Set<URLResourceKey>, typeNames: inout [UTType: String], displayPath: String? = nil) throws {
         let values = try url.resourceValues(forKeys: keys)
-        self.url = URL(fileURLWithPath: url.path, isDirectory: values.isDirectory == true)
+        id = displayPath ?? url.path
+        name = url.lastPathComponent
+        self.url = URL(fileURLWithPath: id, isDirectory: values.isDirectory == true)
         isDirectory = values.isDirectory == true
         isPackage = values.isPackage == true
         isLink = values.isSymbolicLink == true
@@ -46,7 +49,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         accessed = values.contentAccessDate
         tags = values.tagNames ?? []
         contentType = values.contentType
-        cloudStatus = CloudFileStatus.read(url, ubiquitous: values.isUbiquitousItem == true)
+        cloudStatus = keys.contains(.isUbiquitousItemKey)
+            ? CloudFileStatus.read(url, ubiquitous: values.isUbiquitousItem == true) : nil
         if isLink { type = "符号链接" }
         else if isAlias { type = "替身" }
         else if let contentType, let cached = typeNames[contentType] { type = cached }
@@ -56,6 +60,29 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         } else {
             type = isDirectory ? "文件夹" : "文件"
         }
+    }
+
+    public func displayed(in directory: URL) -> Self {
+        Self(self, at: directory.appendingPathComponent(name, isDirectory: isDirectory))
+    }
+
+    private init(_ entry: Self, at url: URL) {
+        self.url = url
+        id = url.path
+        name = entry.name
+        isDirectory = entry.isDirectory
+        isPackage = entry.isPackage
+        isLink = entry.isLink
+        isAlias = entry.isAlias
+        size = entry.size
+        allocatedSize = entry.allocatedSize
+        created = entry.created
+        modified = entry.modified
+        accessed = entry.accessed
+        tags = entry.tags
+        contentType = entry.contentType
+        type = entry.type
+        cloudStatus = entry.cloudStatus
     }
 
     public func displayName(showExtensions: Bool) -> String {
@@ -73,33 +100,42 @@ public enum DirectorySort: String, CaseIterable, Codable, Sendable {
 
     public func order(_ entries: [FileEntry], ascending: Bool, folderSizes: [String: Int64] = [:],
                       foldersFirst: Bool = false) -> [FileEntry] {
-        guard entries.count > 1 else { return entries }
-        let names = entries.map(\.name)
-        let sizes = self == .size ? entries.map { (folderSizes.isEmpty ? nil : folderSizes[$0.id]) ?? Int64($0.size) } : []
-        let locations = self == .location ? entries.map { $0.url.deletingLastPathComponent().path } : []
-        let indexes = entries.indices.sorted { left, right in
-            if foldersFirst, entries[left].browsable != entries[right].browsable {
-                return entries[left].browsable
-            }
-            let result: ComparisonResult
-            switch self {
-            case .name: result = names[left].localizedStandardCompare(names[right])
-            case .type: result = entries[left].type.localizedStandardCompare(entries[right].type)
-            case .size:
-                let leftBytes = sizes[left]
-                let rightBytes = sizes[right]
-                result = leftBytes == rightBytes ? .orderedSame : leftBytes < rightBytes ? .orderedAscending : .orderedDescending
-            case .modified:
-                result = (entries[left].modified ?? .distantPast).compare(entries[right].modified ?? .distantPast)
-            case .location:
-                result = locations[left].localizedStandardCompare(locations[right])
-            }
-            let byName = result == .orderedSame && self != .name ? names[left].localizedStandardCompare(names[right]) : result
-            if byName == .orderedSame { return entries[left].id < entries[right].id }
-            return ascending ? byName == .orderedAscending : byName == .orderedDescending
+        if self == .location {
+            let parents = entries.map { $0.url.deletingLastPathComponent().path }
+            return entries.indices.sorted { left, right in
+                precedes(entries[left], entries[right], ascending: ascending, folderSizes: folderSizes,
+                         foldersFirst: foldersFirst, locationOrder: parents[left].localizedStandardCompare(parents[right]))
+            }.map { entries[$0] }
         }
-        return indexes.map { entries[$0] }
+        return entries.sorted { precedes($0, $1, ascending: ascending, folderSizes: folderSizes, foldersFirst: foldersFirst) }
     }
+
+    public func precedes(_ left: FileEntry, _ right: FileEntry, ascending: Bool, folderSizes: [String: Int64] = [:],
+                         foldersFirst: Bool = false) -> Bool {
+        precedes(left, right, ascending: ascending, folderSizes: folderSizes, foldersFirst: foldersFirst, locationOrder: nil)
+    }
+
+    private func precedes(_ left: FileEntry, _ right: FileEntry, ascending: Bool, folderSizes: [String: Int64],
+                          foldersFirst: Bool, locationOrder: ComparisonResult?) -> Bool {
+        if foldersFirst, left.browsable != right.browsable { return left.browsable }
+        let result: ComparisonResult
+        switch self {
+        case .name: result = left.name.localizedStandardCompare(right.name)
+        case .type: result = left.type.localizedStandardCompare(right.type)
+        case .size:
+            let a = folderSizes[left.id] ?? Int64(left.size)
+            let b = folderSizes[right.id] ?? Int64(right.size)
+            result = a == b ? .orderedSame : a < b ? .orderedAscending : .orderedDescending
+        case .modified:
+            result = (left.modified ?? .distantPast).compare(right.modified ?? .distantPast)
+        case .location:
+            result = locationOrder ?? left.url.deletingLastPathComponent().path.localizedStandardCompare(right.url.deletingLastPathComponent().path)
+        }
+        let byName = result == .orderedSame && self != .name ? left.name.localizedStandardCompare(right.name) : result
+        if byName == .orderedSame { return left.id < right.id }
+        return ascending ? byName == .orderedAscending : byName == .orderedDescending
+    }
+
 }
 
 public final class CancellationFlag: @unchecked Sendable {
@@ -116,44 +152,104 @@ public final class CancellationFlag: @unchecked Sendable {
 
 public enum DirectoryReader {
     public static func entries(in directory: URL, showHidden: Bool, cancel: CancellationFlag? = nil,
-                               includeDetailMetadata: Bool = true) throws -> [FileEntry] {
+                               includeDetailMetadata: Bool = true,
+                               onMissing: ((URL) -> Void)? = nil,
+                               onBatch: (([FileEntry]) -> Void)? = nil) throws -> [FileEntry] {
         try cancel?.check()
-        let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
         let keys = includeDetailMetadata ? FileEntry.keys : FileEntry.listingKeys
-        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [], options: options)
+        var options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+        let rootPath = directory.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        guard try FileIdentity(directory, follow: true).directory else { throw posixError(ENOTDIR, directory) }
+        var enumerationError: Error?
+        let nextURL: () -> URL?
+        if includeDetailMetadata {
+            var iterator = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys),
+                                                                        options: options).makeIterator()
+            nextURL = { iterator.next() }
+        } else {
+            options.insert(.skipsSubdirectoryDescendants)
+            guard let urls = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: Array(keys),
+                                                            options: options, errorHandler: { url, error in
+                let physical = directory.resolvingSymlinksInPath().path
+                if url.path != rootPath, url.path != physical, isMissing(error) {
+                    onMissing?(directory.appendingPathComponent(url.lastPathComponent, isDirectory: false))
+                    return true
+                }
+                enumerationError = error
+                return false
+            }) else { throw FileProblem("无法读取 \(rootPath)") }
+            nextURL = { urls.nextObject() as? URL }
+        }
         var entries: [FileEntry] = []
-        entries.reserveCapacity(urls.count)
         var typeNames: [UTType: String] = [:]
-        for url in urls {
+        while let url = nextURL() {
             try cancel?.check()
-            if let entry = autoreleasepool(invoking: {
-                defer { (url as NSURL).removeAllCachedResourceValues() }
-                return try? FileEntry(url, keys: keys, typeNames: &typeNames)
-            }) {
-                entries.append(entry)
+            let displayPath = prefix + url.lastPathComponent
+            do {
+                entries.append(try autoreleasepool {
+                    try FileEntry(url, keys: keys, typeNames: &typeNames, displayPath: displayPath)
+                })
+            } catch where isMissing(error) {
+                onMissing?(URL(fileURLWithPath: displayPath, isDirectory: false))
+                continue
+            }
+            if entries.count % 128 == 0, let onBatch {
+                try cancel?.check()
+                onBatch(Array(entries.suffix(128)))
             }
         }
+        try cancel?.check()
+        if let enumerationError { throw enumerationError }
         return entries
+    }
+
+    public static func entry(at url: URL, showHidden: Bool) throws -> FileEntry? {
+        let url = URL(fileURLWithPath: url.path)
+        var typeNames: [UTType: String] = [:]
+        do {
+            let values = try url.resourceValues(forKeys: [.nameKey, .isHiddenKey])
+            let name = values.name ?? url.lastPathComponent
+            if !showHidden, name.hasPrefix(".") || values.isHidden == true {
+                return nil
+            }
+            let actual = name == url.lastPathComponent ? url
+                : url.deletingLastPathComponent().appendingPathComponent(name, isDirectory: false)
+            return try FileEntry(actual, keys: FileEntry.listingKeys, typeNames: &typeNames)
+        } catch where isMissing(error) {
+            return nil
+        }
+    }
+
+    private static func isMissing(_ error: Error) -> Bool {
+        let error = error as NSError
+        return SMBMount.directoryMissing(error)
+            || (error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError)
     }
 
     public static func folders(in directory: URL, showHidden: Bool, dateKey: URLResourceKey? = nil,
                                cancel: CancellationFlag? = nil) throws -> [FileEntry] {
         try cancel?.check()
         let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+        let rootPath = directory.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         let directoryKey: Set<URLResourceKey> = [.isDirectoryKey]
         var folderKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey]
         if let dateKey { folderKeys.insert(dateKey) }
-        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(folderKeys),
                                                                options: options)
         var folders: [FileEntry] = []
         var typeNames: [UTType: String] = [:]
         for url in urls {
             try cancel?.check()
-            guard (try? url.resourceValues(forKeys: directoryKey))?.isDirectory == true else { continue }
-            if let entry = try? FileEntry(url, keys: folderKeys, typeNames: &typeNames), entry.browsable {
-                folders.append(entry)
-            }
+            do {
+                guard try url.resourceValues(forKeys: directoryKey).isDirectory == true else { continue }
+                let entry = try FileEntry(url, keys: folderKeys, typeNames: &typeNames,
+                                          displayPath: prefix + url.lastPathComponent)
+                if entry.browsable { folders.append(entry) }
+            } catch where isMissing(error) { continue }
         }
+        try cancel?.check()
         return folders
     }
 
@@ -178,9 +274,9 @@ public enum DirectoryReader {
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
         if !showHidden { options.insert(.skipsHiddenFiles) }
         _ = try FileIdentity(directory)
-        let keys = includeDetailMetadata ? FileEntry.keys : FileEntry.listingKeys
+        let keys = includeDetailMetadata ? FileEntry.keys : FileEntry.searchKeys
         guard let enumerator = FileManager.default.enumerator(
-            at: directory, includingPropertiesForKeys: [], options: options,
+            at: directory, includingPropertiesForKeys: Array(keys), options: options,
             errorHandler: { _, _ in skipped += 1; return !cancel.isCancelled }
         ) else { throw FileProblem("无法读取 \(directory.path)") }
         var batch: [FileEntry] = []

@@ -95,16 +95,20 @@ final class FileDetailMetadata: Sendable {
         self.numbers = numbers
     }
 
-    static func order(_ entries: [FileEntry], by column: DetailColumn, ascending: Bool) -> [FileEntry] {
+    func numericValue(for column: DetailColumn) -> Double? { numbers[column] }
+
+    static func order(_ entries: [FileEntry], by column: DetailColumn, ascending: Bool,
+                      cancel: CancellationFlag? = nil) -> [FileEntry] {
         guard entries.count > 1 else { return entries }
         let keys = entries.map { entry -> (number: Double?, text: String) in
+            guard cancel?.isCancelled != true else { return (nil, "") }
             switch column {
             case .fileExtension: return (nil, entry.url.pathExtension)
             case .parent: return (nil, entry.url.deletingLastPathComponent().lastPathComponent)
             case .path: return (nil, entry.url.path)
             default:
-                let metadata = FileDetailMetadata(entry: entry, columns: [column])
-                return (metadata.numbers[column], metadata.values[column] ?? "")
+                let metadata = FileDetailCache.shared.fields(entry, columns: [column], cancel: cancel)[column]
+                return (metadata?.number, metadata?.value ?? "")
             }
         }
         return entries.indices.sorted { lhs, rhs in
@@ -139,4 +143,135 @@ final class FileDetailMetadata: Sendable {
     }
 
     private static let labelColors = [1: "灰色", 2: "绿色", 3: "紫色", 4: "蓝色", 5: "黄色", 6: "红色", 7: "橙色"]
+}
+
+final class FileDetailCache: @unchecked Sendable {
+    static let shared = FileDetailCache()
+
+    struct Field: Sendable {
+        let value: String?
+        let number: Double?
+        var cost: Int { 96 + (value?.utf8.count ?? 0) }
+    }
+
+    private struct Key: Hashable {
+        let path: String
+        let size: Int
+        let modified: Date?
+        let directory: Bool
+        let type: String?
+
+        init(_ entry: FileEntry) {
+            path = entry.id
+            size = entry.size
+            modified = entry.modified
+            directory = entry.isDirectory
+            type = entry.contentType?.identifier
+        }
+    }
+
+    private final class Record {
+        let created = ContinuousClock.now
+        var fields: [DetailColumn: Field] = [:]
+        var loading = Set<DetailColumn>()
+        var used: UInt64 = 0
+        var cost = 0
+    }
+
+    private let lock = NSCondition()
+    private var records: [Key: Record] = [:]
+    private var use: UInt64 = 0
+    private var bytes = 0
+
+    func cached(_ entry: FileEntry, columns: Set<DetailColumn>) -> [DetailColumn: Field]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let record = records[Key(entry)], record.created.duration(to: .now) < .seconds(60),
+              columns.isSubset(of: record.fields.keys) else { return nil }
+        touch(record)
+        return record.fields
+    }
+
+    func fields(_ entry: FileEntry, columns: Set<DetailColumn>, cancel: CancellationFlag? = nil) -> [DetailColumn: Field] {
+        let key = Key(entry)
+        lock.lock()
+        defer { lock.unlock() }
+        if let old = records[key], old.created.duration(to: .now) >= .seconds(60), old.loading.isEmpty {
+            remove(key)
+        }
+        let record = records[key] ?? Record()
+        records[key] = record
+        touch(record)
+        while cancel?.isCancelled != true, records[key] === record {
+            let needed = columns.subtracting(record.fields.keys)
+            if needed.isEmpty { return record.fields }
+            let missing = needed.subtracting(record.loading)
+            if missing.isEmpty {
+                _ = lock.wait(until: Date(timeIntervalSinceNow: 0.1))
+                continue
+            }
+            record.loading.formUnion(missing)
+            lock.unlock()
+            let identity = try? FileIdentity(entry.url)
+            let details = FileDetailMetadata(entry: entry, columns: missing)
+            let available = identity != nil && identity == (try? FileIdentity(entry.url))
+            lock.lock()
+            if records[key] === record, available {
+                for column in missing {
+                    let field = Field(value: details.values[column], number: details.numericValue(for: column))
+                    record.fields[column] = field
+                    let cost = field.cost + (record.cost == 0 ? key.path.utf8.count : 0)
+                    record.cost += cost
+                    bytes += cost
+                }
+                trim()
+            } else if records[key] === record {
+                remove(key)
+            }
+            record.loading.subtract(missing)
+            lock.broadcast()
+        }
+        return [:]
+    }
+
+    func invalidate(paths: Set<String>, roots: Set<URL> = []) {
+        lock.lock()
+        defer { lock.unlock() }
+        let scopes = roots.map(\.pathComponents)
+        for key in records.keys where paths.contains(key.path)
+            || scopes.contains(where: { (key.path as NSString).pathComponents.starts(with: $0) }) {
+            remove(key)
+        }
+        lock.broadcast()
+    }
+
+    func invalidateApplications(type: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        for key in records.keys where key.type == type {
+            guard let record = records[key] else { continue }
+            if record.loading.contains(.application) { remove(key) }
+            else if let field = record.fields.removeValue(forKey: .application) {
+                record.cost -= field.cost
+                bytes -= field.cost
+            }
+        }
+        lock.broadcast()
+    }
+
+    private func touch(_ record: Record) {
+        use &+= 1
+        record.used = use
+    }
+
+    private func trim() {
+        while records.count > 10_000 || bytes > 16 * 1024 * 1024 {
+            guard let oldest = records.filter({ $0.value.loading.isEmpty }).min(by: { $0.value.used < $1.value.used }) else { return }
+            remove(oldest.key)
+        }
+    }
+
+    private func remove(_ key: Key) {
+        if let old = records.removeValue(forKey: key) { bytes -= old.cost }
+    }
 }

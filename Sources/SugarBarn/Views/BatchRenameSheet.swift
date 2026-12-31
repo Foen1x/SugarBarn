@@ -100,6 +100,7 @@ struct BatchRenameSheet: View {
         applying = true
         let rows = rows
         let pane = request.pane
+        let origin = pane.currentHistoryLocation
         Task {
             defer { applying = false }
             do {
@@ -108,9 +109,11 @@ struct BatchRenameSheet: View {
                     browser.operations.undoAction = UndoAction(title: "撤销批量重命名", records: outcome.undoRecords)
                     let movedFolders = outcome.undoRecords.filter(\.identity.directory).map { ($0.original, $0.current) }
                     browser.library.followMovedQuickAccessFolders(movedFolders)
-                    pane.select(paths: outcome.resultingPaths(for: rows.map(\.source)))
+                    if pane.currentHistoryLocation == origin { pane.select(paths: outcome.resultingPaths(for: rows.map(\.source))) }
                     browser.operations.notice = OperationNotice(title: "已重命名 \(outcome.undoRecords.count) 项")
-                    browser.operations.revision += 1
+                    var change = DirectoryChange(paths: outcome.undoRecords.flatMap { [$0.original, $0.current] }, immediate: true)
+                    for record in outcome.undoRecords { change.renames[record.original] = record.current }
+                    DirectoryChanges.shared.submit(change)
                 }
                 if outcome.failures.isEmpty { dismiss() }
                 else { result = outcome }

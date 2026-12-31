@@ -9,12 +9,27 @@ enum SearchScope: String, CaseIterable, Identifiable {
 
 enum PaneViewMode: String, CaseIterable, Identifiable, Codable {
     case dualBrowse = "双窗浏览", directoryTree = "fileTree", details = "详情列表", icons = "图标视图", columns = "分栏视图"
+    static let allCases: [Self] = [.dualBrowse, .details, .directoryTree, .columns]
     var id: Self { self }
     var title: String {
         switch self {
         case .dualBrowse: "目录浏览"
         case .directoryTree: "目录树"
-        default: rawValue
+        case .details: "列表"
+        case .columns: "分栏"
+        case .icons: "图标"
+        }
+    }
+
+    var supportsListLayout: Bool { self == .dualBrowse || self == .details }
+
+    var commandKey: String {
+        switch self {
+        case .dualBrowse: "dualBrowse"
+        case .details: "list"
+        case .directoryTree: "directoryTree"
+        case .columns: "columns"
+        case .icons: "icons"
         }
     }
 
@@ -25,6 +40,38 @@ enum PaneViewMode: String, CaseIterable, Identifiable, Codable {
         else if let decoded = Self(rawValue: mode) { self = decoded }
         else { throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unknown file view mode: \(mode)") }
     }
+}
+
+enum FileListLayout: String, Codable, CaseIterable, Identifiable {
+    case details, list, icons, thumbnails, slideshow
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .details: "详情"
+        case .list: "列表"
+        case .icons: "图标"
+        case .thumbnails: "缩略图"
+        case .slideshow: "幻灯片"
+        }
+    }
+    var commandKey: String {
+        switch self {
+        case .details: "detailLayout"
+        case .list: "compactList"
+        default: rawValue
+        }
+    }
+    var usesGrid: Bool { self == .list || self == .icons || self == .thumbnails }
+}
+
+enum ThumbnailScale: Int, Codable, CaseIterable {
+    case one = 1, two = 2, four = 4, six = 6
+    var side: CGFloat { CGFloat(rawValue) * 50 }
+}
+
+struct FileSurfaceLayout: Hashable {
+    let window: PaneViewMode
+    let list: FileListLayout
 }
 
 enum FileGrouping: String, CaseIterable, Codable, Sendable {
@@ -113,12 +160,61 @@ final class Pane: Identifiable {
     var rows: [FileEntry] { presentation.rows }
     private(set) var rowsRevision = 0
 
+    struct ContentVersion: Hashable {
+        let modified: Date?
+        let size: Int
+        let revision: Int
+    }
+
+    func contentVersion(for entry: FileEntry) -> ContentVersion {
+        ContentVersion(modified: entry.modified, size: entry.size, revision: fileContentRevisions[entry.id, default: 0])
+    }
+
     struct RowPresentation: Sendable {
         var rows: [FileEntry] = []
         var indexes: [String: Int] = [:]
         var treeRows: [String: TreeRow]? = nil
         var treeUpdate: TreeUpdate?
+        var rowDifference: RowDifference?
+        fileprivate var contentChanged = true
         fileprivate var treeSort: TreeSortCache?
+    }
+
+    struct RowDifference: Sendable {
+        let fromRevision: Int
+        let removed: IndexSet
+        let inserted: IndexSet
+        let updated: IndexSet
+
+        static func between(_ old: RowPresentation, _ new: RowPresentation, changed: Set<String>,
+                            from revision: Int, orderChanged: Bool) -> Self? {
+            guard !old.rows.isEmpty, old.indexes.count == old.rows.count, new.indexes.count == new.rows.count else { return nil }
+            var removed = IndexSet()
+            var inserted = IndexSet()
+            var updated = IndexSet()
+            for (index, entry) in old.rows.enumerated() where new.indexes[entry.id] == nil { removed.insert(index) }
+            for (index, entry) in new.rows.enumerated() {
+                if let previous = old.indexes[entry.id] {
+                    if old.rows[previous] != entry || changed.contains(entry.id) {
+                        if orderChanged && previous != index {
+                            removed.insert(previous)
+                            inserted.insert(index)
+                        } else {
+                            updated.insert(index)
+                        }
+                    }
+                } else {
+                    inserted.insert(index)
+                }
+            }
+            let count = removed.count + inserted.count + updated.count
+            guard count == 1 || (count <= 200 && count * 10 <= old.rows.count),
+                  old.rows.count - removed.count + inserted.count == new.rows.count else { return nil }
+            let survivingOld = old.rows.enumerated().lazy.filter { !removed.contains($0.offset) }.map { $0.element.id }
+            let survivingNew = new.rows.enumerated().lazy.filter { !inserted.contains($0.offset) }.map { $0.element.id }
+            guard survivingOld.elementsEqual(survivingNew) else { return nil }
+            return Self(fromRevision: revision, removed: removed, inserted: inserted, updated: updated)
+        }
     }
 
     struct TreeUpdate: Sendable {
@@ -126,7 +222,7 @@ final class Pane: Identifiable {
         let fromRevision: Int
     }
 
-    struct TreeRow: Sendable {
+    struct TreeRow: Equatable, Sendable {
         let depth: Int
         let expanded: Bool
     }
@@ -137,8 +233,8 @@ final class Pane: Identifiable {
         let ascending: Bool
         let folderSizes: [String: Int64]
 
-        func apply(to entries: [FileEntry]) -> [FileEntry] {
-            if let column { return FileDetailMetadata.order(entries, by: column, ascending: ascending) }
+        func apply(to entries: [FileEntry], cancel: CancellationFlag) -> [FileEntry] {
+            if let column { return FileDetailMetadata.order(entries, by: column, ascending: ascending, cancel: cancel) }
             return sort?.order(entries, ascending: ascending, folderSizes: folderSizes, foldersFirst: true) ?? entries
         }
     }
@@ -146,8 +242,19 @@ final class Pane: Identifiable {
     fileprivate struct TreeSortCache: Sendable {
         let order: RowOrder
         let rootRevision: Int
+        let branchVersions: [String: UUID]
         let root: [FileEntry]
         var branches: [UUID: [FileEntry]]
+    }
+
+    private struct RowConfiguration: Equatable, Sendable {
+        let revision: Int
+        let search: Bool
+        let filter: String
+        let order: RowOrder
+        let grouping: FileGrouping
+        let treeRevision: Int?
+        let attributeRevision: Int
     }
 
     private struct RowRequest: Sendable {
@@ -157,18 +264,27 @@ final class Pane: Identifiable {
         let order: RowOrder
         let grouping: FileGrouping
         let keepSelection: Bool
+        let applyPending: Bool
         let expandedDirectories: [String: DirectoryOutline.Listing]?
         let cachedVersions: Set<UUID>
         let rootRevision: Int
         let treeCache: TreeSortCache?
         let treeUpdate: TreeUpdate?
+        let configuration: RowConfiguration
+        let previousConfiguration: RowConfiguration?
+        let previous: RowPresentation
+        let baseRevision: Int
+        let changedPaths: Set<String>
+        let cancel = CancellationFlag()
 
         func prepare() -> RowPresentation {
+            let stage = DirectoryMetrics.begin("Prepare Rows", count: source.count)
+            defer { DirectoryMetrics.end("Prepare Rows", stage) }
             let matching = filter.isEmpty ? source : source.filter { DirectoryReader.matches($0.name, query: filter) }
             if let expandedDirectories {
-                let previous = treeCache?.order == order ? treeCache : nil
-                let root = previous.flatMap { $0.rootRevision == rootRevision ? $0.root : nil } ?? order.apply(to: matching)
-                var sorted = previous?.branches.filter { cachedVersions.contains($0.key) } ?? [:]
+                let priorSort = treeCache?.order == order ? treeCache : nil
+                let root = priorSort.flatMap { $0.rootRevision == rootRevision ? $0.root : nil } ?? order.apply(to: matching, cancel: cancel)
+                var sorted = priorSort?.branches.filter { cachedVersions.contains($0.key) } ?? [:]
                 var rows: [FileEntry] = []
                 var indexes: [String: Int] = [:]
                 var treeRows: [String: TreeRow] = [:]
@@ -179,17 +295,44 @@ final class Pane: Identifiable {
                         rows.append(entry)
                         treeRows[entry.id] = TreeRow(depth: depth, expanded: children != nil)
                         if let children {
-                            let entries = sorted[children.version] ?? order.apply(to: children.entries)
+                            let entries = sorted[children.version] ?? order.apply(to: children.entries, cancel: cancel)
                             sorted[children.version] = entries
                             append(entries, depth: depth + 1)
                         }
                     }
                 }
-                append(root, depth: 0)
-                return RowPresentation(rows: rows, indexes: indexes, treeRows: treeRows, treeUpdate: treeUpdate,
-                                       treeSort: TreeSortCache(order: order, rootRevision: rootRevision, root: root, branches: sorted))
+                let versions = expandedDirectories.mapValues(\.version)
+                var appliedUpdate: TreeUpdate?
+                if let update = treeUpdate, let base = previous.treeSort, base.order == order, base.rootRevision == rootRevision,
+                   let index = previous.indexes[update.parent], let parent = previous.treeRows?[update.parent],
+                   let oldStates = previous.treeRows {
+                    let components = (update.parent as NSString).pathComponents
+                    let unaffected = { (key: String) in !(key as NSString).pathComponents.starts(with: components) }
+                    if versions.filter({ unaffected($0.key) }) == base.branchVersions.filter({ unaffected($0.key) }) {
+                        var end = index + 1
+                        while end < previous.rows.count, (oldStates[previous.rows[end].id]?.depth ?? 0) > parent.depth { end += 1 }
+                        let removed = previous.rows[(index + 1)..<end]
+                        let removedIDs = Set(removed.map(\.id))
+                        treeRows = oldStates.filter { !removedIDs.contains($0.key) }
+                        indexes = previous.indexes.filter { !removedIDs.contains($0.key) }
+                        let entry = previous.rows[index]
+                        treeRows[entry.id] = TreeRow(depth: parent.depth, expanded: expandedDirectories[entry.id] != nil)
+                        if let children = expandedDirectories[entry.id] {
+                            let entries = sorted[children.version] ?? order.apply(to: children.entries, cancel: cancel)
+                            sorted[children.version] = entries
+                            append(entries, depth: parent.depth + 1)
+                        }
+                        rows = Array(previous.rows[...index]) + rows + Array(previous.rows[end...])
+                        for offset in (index + 1)..<rows.count { indexes[rows[offset].id] = offset }
+                        appliedUpdate = update
+                    }
+                }
+                if appliedUpdate == nil { append(root, depth: 0) }
+                return RowPresentation(rows: rows, indexes: indexes, treeRows: treeRows, treeUpdate: appliedUpdate,
+                                       contentChanged: previous.rows != rows || previous.treeRows != treeRows, treeSort: TreeSortCache(order: order, rootRevision: rootRevision, branchVersions: versions,
+                                                               root: root, branches: sorted))
             }
-            var sortedRows = order.apply(to: matching)
+            var sortedRows = ordered(matching)
             if grouping == .type {
                 let folders = sortedRows.filter(\.browsable)
                 let groups = Dictionary(grouping: sortedRows.filter { !$0.browsable }, by: \.type)
@@ -197,9 +340,48 @@ final class Pane: Identifiable {
                 sortedRows = folders + types.flatMap { groups[$0] ?? [] }
             }
             let indexes = Dictionary(sortedRows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-            return RowPresentation(rows: sortedRows, indexes: indexes)
+            var result = RowPresentation(rows: sortedRows, indexes: indexes, contentChanged: previous.rows != sortedRows || previous.treeRows != nil)
+            if grouping == .none, previousConfiguration?.grouping == FileGrouping.none, previous.treeRows == nil {
+                result.rowDifference = RowDifference.between(previous, result, changed: changedPaths,
+                                                            from: baseRevision, orderChanged: true)
+            }
+            return result
         }
 
+        private func ordered(_ matching: [FileEntry]) -> [FileEntry] {
+            guard let sort = order.sort, order.column == nil, grouping == .none, filter.isEmpty,
+                  let previousConfiguration, previousConfiguration.order == order,
+                  previousConfiguration.grouping == grouping, previousConfiguration.filter == filter,
+                  !previousConfiguration.search, !configuration.search, previous.treeRows == nil,
+                  !changedPaths.isEmpty, changedPaths.count <= 200,
+                  changedPaths.count <= max(1, previous.rows.count / 10),
+                  previousConfiguration.revision + 1 == configuration.revision else {
+                return order.apply(to: matching, cancel: cancel)
+            }
+            let retained = previous.rows.filter { !changedPaths.contains($0.id) }
+            let additions = matching.filter { changedPaths.contains($0.id) }
+            guard retained.count + additions.count == matching.count else {
+                return order.apply(to: matching, cancel: cancel)
+            }
+            let ordered = order.apply(to: additions, cancel: cancel)
+            var left = 0
+            var right = 0
+            var merged: [FileEntry] = []
+            merged.reserveCapacity(matching.count)
+            while left < retained.count, right < ordered.count {
+                if sort.precedes(ordered[right], retained[left], ascending: order.ascending,
+                                 folderSizes: order.folderSizes, foldersFirst: true) {
+                    merged.append(ordered[right])
+                    right += 1
+                } else {
+                    merged.append(retained[left])
+                    left += 1
+                }
+            }
+            merged += retained[left...]
+            merged += ordered[right...]
+            return merged
+        }
     }
     var selection: Set<String> = []
     var viewMode: PaneViewMode = .dualBrowse {
@@ -209,6 +391,14 @@ final class Pane: Identifiable {
             updateRows()
         }
     }
+    var listLayout: FileListLayout = .details
+    var thumbnailScale: ThumbnailScale = .two
+    var canChooseListLayout: Bool { remoteLocation == nil && viewMode.supportsListLayout }
+    var effectiveListLayout: FileListLayout {
+        if viewMode == .icons { return .icons }
+        return canChooseListLayout ? listLayout : .details
+    }
+    var surfaceLayout: FileSurfaceLayout { .init(window: viewMode, list: effectiveListLayout) }
     var dualBrowseRoot: URL? {
         guard let directory, remoteLocation == nil, !filtersCurrentItemsOnly else { return nil }
         if let root = currentHistoryLocation.browseRoot?.availableURL,
@@ -225,9 +415,19 @@ final class Pane: Identifiable {
     }
     private var folderOrder = Order()
     private var recentFilesOrder: Order?
-    var sort: DirectorySort { (isRecentFiles ? recentFilesOrder : folderOrder)?.sort ?? .name }
-    var ascending: Bool { (isRecentFiles ? recentFilesOrder : folderOrder)?.ascending ?? true }
-    var sortColumn: DetailColumn? { (isRecentFiles ? recentFilesOrder : folderOrder)?.column }
+    private var usesGlobalSort = true
+    var sort: DirectorySort {
+        if !isRecentFiles { return usesGlobalSort ? (Library.shared.settings.fileSort ?? folderOrder.sort) : folderOrder.sort }
+        return recentFilesOrder?.sort ?? .name
+    }
+    var ascending: Bool {
+        if !isRecentFiles { return usesGlobalSort ? (Library.shared.settings.fileSortAscending ?? folderOrder.ascending) : folderOrder.ascending }
+        return recentFilesOrder?.ascending ?? true
+    }
+    var sortColumn: DetailColumn? {
+        if !isRecentFiles { return usesGlobalSort ? (Library.shared.settings.fileSortColumn ?? folderOrder.column) : folderOrder.column }
+        return recentFilesOrder?.column
+    }
     var sortsByRecentAccess: Bool { isRecentFiles && recentFilesOrder == nil }
     private(set) var grouping = FileGrouping.none
     var columnOverride: Set<DetailColumn>?
@@ -258,21 +458,49 @@ final class Pane: Identifiable {
     var renameRequest = 0
     @ObservationIgnored var renameItem: FileReference?
     var focusRequest = 0
-    @ObservationIgnored var offsets: [PaneViewMode: CGPoint] = [:]
+    @ObservationIgnored var offsets: [FileSurfaceLayout: CGPoint] = [:]
     @ObservationIgnored private var rowRequestRevision = 0
     @ObservationIgnored private var preparingRows = false
     @ObservationIgnored private var pendingRows: RowRequest?
+    @ObservationIgnored private var currentRows: RowRequest?
+    @ObservationIgnored private var rowConfiguration: RowConfiguration?
+    @ObservationIgnored private var attributeGeneration = 0
+    @ObservationIgnored private var searchRowsRevision = 0
     @ObservationIgnored private lazy var outline: DirectoryOutline = {
         let outline = DirectoryOutline()
         outline.didChange = { [weak self] path in self?.updateRows(changedBranch: path) }
         return outline
     }()
     @ObservationIgnored private let directoryWorker = DispatchQueue(label: "com.sugarbarn.directory-read", qos: .userInitiated)
-    @ObservationIgnored private var directoryRead: CancellationFlag?
+    @ObservationIgnored private var directoryRead: Task<Void, Never>?
+    @ObservationIgnored private var watcherSetup: Task<Void, Never>?
+    @ObservationIgnored private var watcherGeneration = 0
+    @ObservationIgnored private var watcherRetry: Task<Void, Never>?
+    @ObservationIgnored private var watchLeases: [DirectoryChanges.Subscription] = []
     @ObservationIgnored private var readingDirectory: URL?
-    @ObservationIgnored private var reloadAgain = false
+    @ObservationIgnored private var readChanges = false
+    @ObservationIgnored private var readingLibrary = false
+    @ObservationIgnored private var libraryListings: [String: [FileEntry]] = [:]
+    @ObservationIgnored private var libraryErrors: [String: String] = [:]
+    @ObservationIgnored private var eventRoots: [DirectoryEventRoot] = []
+    @ObservationIgnored private var changeSubscription: DirectoryChanges.Subscription?
+    @ObservationIgnored private lazy var refreshSchedule = DirectoryRefreshSchedule(
+        ready: { [weak self] in
+            guard let self else { return false }
+            return self.watcherSetup == nil && self.readingDirectory == nil && !self.readChanges &&
+                !self.readingLibrary && self.recentFilesQuery == nil && self.recentFilesRead == nil
+        },
+        perform: { [weak self] change in self?.applyDirectoryChange(change) }
+    )
+    private(set) var fileContentRevisions: [String: Int] = [:]
+    private(set) var fileAttributeRevisions: [String: Int] = [:]
+    @ObservationIgnored private var observedAttributes: Set<String> = []
+    @ObservationIgnored private var fileRevisionCounter = 0
+    @ObservationIgnored private var knownFileIdentities: [String: FileIdentity] = [:]
     @ObservationIgnored private var publishingListing = false
+    @ObservationIgnored private var completeListing: (url: URL, hidden: Bool, identity: FileIdentity)?
     @ObservationIgnored private var directoryNeedsRefresh = false
+    @ObservationIgnored private var sortObserver: NSObjectProtocol?
     @ObservationIgnored private var searchNeedsRefresh = false
     @ObservationIgnored private var completingSearch = false
     @ObservationIgnored private var observing = true
@@ -283,9 +511,9 @@ final class Pane: Identifiable {
     @ObservationIgnored private var directoryRows: [FileEntry] = [] {
         didSet { directoryRowsRevision += 1 }
     }
-    @ObservationIgnored private var searchRows: [FileEntry] = []
+    @ObservationIgnored private var searchRows: [FileEntry] = [] { didSet { searchRowsRevision += 1 } }
     @ObservationIgnored private var ordinarySelection: Set<String>?
-    @ObservationIgnored private var savedOffsets: [PaneViewMode: CGPoint]?
+    @ObservationIgnored private var savedOffsets: [FileSurfaceLayout: CGPoint]?
     struct HistoryLocation: Equatable {
         var location: LocationReference? = nil
         var resourceLibraryID: UUID? = nil
@@ -312,7 +540,6 @@ final class Pane: Identifiable {
     @ObservationIgnored private var searchGeneration = 0
     @ObservationIgnored private var searchFlag: CancellationFlag?
     @ObservationIgnored private var watchers: [DirectoryEvents] = []
-    @ObservationIgnored private var refreshTimer: Task<Void, Never>?
     @ObservationIgnored private var scheduledSearch: Task<Void, Never>?
     @ObservationIgnored private var folderSizeUpdate: Task<Void, Never>?
     @ObservationIgnored private var showHidden = false
@@ -329,8 +556,20 @@ final class Pane: Identifiable {
         history = [initial]
         self.showHidden = showHidden
         self.observing = observing
+        sortObserver = NotificationCenter.default.addObserver(forName: .sugarBarnFileSortChanged, object: nil, queue: .main) {
+            [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isRecentFiles else { return }
+                self.usesGlobalSort = true
+                if self.observing { self.updateRows() }
+            }
+        }
         if observing { observeLocation() }
         else { directory = location?.availableURL }
+    }
+
+    deinit {
+        if let sortObserver { NotificationCenter.default.removeObserver(sortObserver) }
     }
 
     private(set) var resourceLibraryID: UUID?
@@ -438,6 +677,7 @@ final class Pane: Identifiable {
     }
 
     private func show(_ location: HistoryLocation, selecting: Set<String>) {
+        DirectoryMetrics.event("Navigate")
         outline.reset()
         isRecentFiles = location.recentFiles
         resourceLibraryID = location.resourceLibraryID
@@ -446,7 +686,13 @@ final class Pane: Identifiable {
         remoteSelection = []
         self.location = location.location
         missingLibraryMembers = []
-        refreshTimer?.cancel()
+        refreshSchedule.cancel()
+        fileContentRevisions = [:]
+        fileAttributeRevisions = [:]
+        knownFileIdentities = [:]
+        observedAttributes = []
+        libraryListings = [:]
+        libraryErrors = [:]
         stopSearch(markStopped: false)
         scheduledSearch?.cancel()
         ordinarySelection = nil
@@ -461,6 +707,7 @@ final class Pane: Identifiable {
         searchStopped = false
         searching = false
         message = nil
+        completeListing = nil
         directoryRows = []
         searchRows = []
         clearPresentation()
@@ -468,6 +715,12 @@ final class Pane: Identifiable {
         pendingSelection = selecting
         stopListing()
         watchers = []
+        watcherRetry?.cancel()
+        watcherSetup?.cancel()
+        watcherSetup = nil
+        eventRoots = []
+        watchLeases = []
+        changeSubscription = nil
         needsObservation = true
         if observing { observeLocation() }
         else { directory = self.location?.availableURL }
@@ -478,6 +731,7 @@ final class Pane: Identifiable {
         observing = value
         if value {
             outline.refresh(showHidden: showHidden)
+            updateRows(keepSelection: true)
             let restoreSearch = evicted || searchNeedsRefresh
             if needsObservation || evicted { observeLocation() }
             else if directoryNeedsRefresh, !isSearch || searchStopped { reload() }
@@ -491,10 +745,19 @@ final class Pane: Identifiable {
             }
         } else {
             outline.suspend()
-            let refreshPending = refreshTimer != nil
-            if loading || refreshPending { directoryNeedsRefresh = true }
-            refreshTimer?.cancel()
-            refreshTimer = nil
+            let refreshPending = refreshSchedule.hasPending
+            directoryNeedsRefresh = true
+            needsObservation = true
+            refreshSchedule.cancel()
+            currentRows?.cancel.cancel()
+            pendingRows = nil
+            watchers = []
+            watcherRetry?.cancel()
+            watcherSetup?.cancel()
+            watcherSetup = nil
+            eventRoots = []
+            watchLeases = []
+            changeSubscription = nil
             stopListing()
             let restoreSearch = searching || searchNeedsRefresh || (refreshPending && isSearch && !searchStopped)
             scheduledSearch?.cancel()
@@ -510,6 +773,12 @@ final class Pane: Identifiable {
         outline.reset()
         evicted = true
         watchers = []
+        watcherRetry?.cancel()
+        watcherSetup?.cancel()
+        watcherSetup = nil
+        eventRoots = []
+        watchLeases = []
+        completeListing = nil
         directoryRows = []
         searchRows = []
         remoteRows = []
@@ -525,12 +794,22 @@ final class Pane: Identifiable {
 
     private func observeLocation() {
         needsObservation = false
+        stopListing()
+        watcherGeneration += 1
         watchers = []
+        watcherRetry?.cancel()
+        watcherSetup?.cancel()
+        watcherSetup = nil
+        eventRoots = []
+        watchLeases = []
         if resourceLibraryID != nil { location = resourceLibrary?.destination }
+        var resolvedIdentity: FileIdentity?
         directory = location?.availableURL.flatMap { url in
             if location?.volume?.smbURL != nil { return url }
             do {
-                guard try FileIdentity(url, follow: true).directory else { return nil }
+                let identity = try FileIdentity(url, follow: true)
+                guard identity.directory else { return nil }
+                resolvedIdentity = identity
                 return url
             } catch let error as NSError
                 where error.domain == NSPOSIXErrorDomain && [Int(ENOENT), Int(ENOTDIR)].contains(error.code) {
@@ -539,47 +818,251 @@ final class Pane: Identifiable {
                 return url
             }
         }
-        reload()
+        if let previous = completeListing,
+           directory?.path != previous.url.path || resolvedIdentity.map({ !$0.sameObject(as: previous.identity) }) == true {
+            invalidateSearchResults()
+            discardDirectoryRows()
+        }
         let watched = resourceLibrary?.members.compactMap(\.availableURL) ?? [directory].compactMap { $0 }
-        watchers = watched.compactMap { url in
-            let root = url.resolvingSymlinksInPath().path
-            let rootDepth = (root as NSString).pathComponents.count
-            return DirectoryEvents(path: root, events: { [weak self] paths in
-                Task { @MainActor in
-                    guard let self else { return }
-                    let folderSizes = Library.shared.settings.cachesFolderSizes == true
-                    if folderSizes, self.observing { FolderSizeCache.shared.invalidate(in: url) }
-                    let affectsListing = paths?.contains {
-                        ($0 as NSString).pathComponents.count <= rootDepth + 1
-                    } ?? true
-                    guard affectsListing || self.isSearch || folderSizes else { return }
-                    self.scheduleRefresh()
-                }
-            })
+        if watched.isEmpty {
+            configureObservers([], attempted: 0)
+        } else {
+            loading = true
+            watcherSetup = Task { [weak self] in
+                let roots = await Task.detached(priority: .userInitiated) {
+                    watched.compactMap { DirectoryEventRoot($0) }
+                }.value
+                guard !Task.isCancelled, let self, self.observing else { return }
+                self.configureObservers(roots, attempted: watched.count)
+            }
         }
     }
 
-    func scheduleRefresh() {
-        guard observing else {
-            directoryNeedsRefresh = true
-            if isSearch && !searchStopped { searchNeedsRefresh = true }
+    private func configureObservers(_ roots: [DirectoryEventRoot], attempted: Int) {
+        watcherSetup = nil
+        eventRoots = roots
+        let generation = watcherGeneration
+        watchers = eventRoots.compactMap { root in
+            let watcher = DirectoryEvents(root: root) { [weak self] events in
+                let change = DirectoryChange(events: events, root: root)
+                Task { @MainActor in
+                    guard let self, self.observing, self.watcherGeneration == generation else { return }
+                    DirectoryListingStore.shared.invalidate(change)
+                    if events.contains(where: { $0.rootChanged }), self.resourceLibraryID == nil {
+                        self.observeLocation()
+                        self.refreshSearch()
+                    } else {
+                        self.receiveDirectoryChange(change)
+                    }
+                }
+            }
+            if watcher != nil { watchLeases.append(DirectoryListingStore.shared.watching(root)) }
+            return watcher
+        }
+        changeSubscription = DirectoryChanges.shared.subscribe { [weak self] change in
+            guard let self else { return false }
+            self.receiveDirectoryChange(change)
+            return true
+        }
+        reload(force: false)
+        refreshSchedule.drain()
+        if attempted > watchers.count {
+            watcherRetry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                guard let self, self.observing else { return }
+                self.observeLocation()
+            }
+        }
+    }
+
+    private func receiveDirectoryChange(_ change: DirectoryChange) {
+        guard observing else { return }
+        if let remoteLocation, let connection = remoteMapping?.connectionID,
+           change.remoteParentsByConnection[connection]?.contains(remoteLocation.path) == true {
+            remoteRevision += 1
             return
         }
-        refreshTimer?.cancel()
-        refreshTimer = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let self else { return }
-            self.refreshTimer = nil
-            self.refreshContents()
+        if !change.applications.isEmpty {
+            let affected = Set(rows.compactMap { entry in
+                entry.contentType.map { change.applications.contains($0.identifier) } == true ? entry.id : nil
+            })
+            if !affected.isEmpty {
+                updateFileVersions(contents: [], attributes: affected)
+                if sortColumn == .application { updateRows() }
+            }
         }
+        let recursive = isSearch || showsFileTree || resourceLibraryID != nil || Library.shared.settings.cachesFolderSizes == true
+        var matched = DirectoryChange()
+        for root in eventRoots { matched.merge(change.matching(root, recursive: recursive)) }
+        if isRecentFiles {
+            let visiblePaths = Set(directoryRows.map(\.id))
+            for (url, effect) in change.paths {
+                if visiblePaths.contains(url.path) { matched.paths[url] = effect }
+                if effect.contains(.structure), directoryRows.contains(where: { $0.url.pathComponents.starts(with: url.pathComponents) }) {
+                    matched.roots.insert(url)
+                }
+            }
+            for root in change.roots where directoryRows.contains(where: { $0.url.pathComponents.starts(with: root.pathComponents) }) {
+                matched.roots.insert(root)
+            }
+        }
+        if !matched.isEmpty { refreshSchedule.submit(matched) }
     }
 
     func refreshContents() {
         guard observing else { return }
-        outline.refresh(showHidden: showHidden)
-        if isSearch && !searchStopped { directoryNeedsRefresh = true }
-        else { reload() }
-        refreshSearch()
+        var change = DirectoryChange()
+        change.manual = true
+        refreshSchedule.submit(change)
+    }
+
+    private func applyDirectoryChange(_ change: DirectoryChange) {
+        guard observing, change.manual || !change.paths.isEmpty || !change.roots.isEmpty else { return }
+        if change.manual {
+            invalidateFileChanges(change)
+            restoreRenamedSelection(change.renames)
+            if Library.shared.settings.cachesFolderSizes == true {
+                FolderSizeCache.shared.invalidate(paths: [], roots: Set(eventRoots.map(\.display)))
+            }
+            outline.refresh(showHidden: showHidden)
+            invalidateVisibleAttributes()
+            if eventRoots.isEmpty, location != nil, directory == nil { observeLocation() }
+            else { reload() }
+            refreshSearch()
+            return
+        }
+        if Library.shared.settings.cachesFolderSizes == true {
+            let paths = Set(change.paths.keys)
+            let subtreeChanges = Set(change.paths.filter { $0.value.contains(.structure) }.keys)
+            FolderSizeCache.shared.invalidate(paths: paths, roots: change.roots.union(subtreeChanges))
+        }
+        if isSearch && !searchStopped { refreshSearch() }
+        if resourceLibraryID != nil {
+            invalidateFileChanges(change)
+            let parents = Set(change.paths.keys.map { $0.deletingLastPathComponent().path }).union(change.roots.map(\.path))
+            reloadLibrary(version: listing, affected: parents, force: false)
+            return
+        }
+        if isRecentFiles { invalidateFileChanges(change); reload(); return }
+        guard let directory else { observeLocation(); return }
+        let paths = change.paths.filter { $0.key.deletingLastPathComponent().path == directory.path }
+        if isSearch || showsFileTree {
+            var descendants = DirectoryChange()
+            descendants.paths = change.paths.filter { paths[$0.key] == nil }
+            invalidateFileChanges(descendants)
+        }
+        guard !paths.isEmpty || !change.roots.isEmpty else { return }
+        guard change.roots.isEmpty, paths.count <= 200,
+              let complete = completeListing, complete.url == directory, complete.hidden == showHidden else {
+            invalidateFileChanges(change)
+            restoreRenamedSelection(change.renames)
+            invalidateVisibleAttributes()
+            reload()
+            return
+        }
+        let version = listing
+        let hidden = showHidden
+        let old = directoryRows
+        let identities = knownFileIdentities
+        readChanges = true
+        directoryWorker.async { [weak self] in
+            let result = Result {
+                try DirectoryEventRoot.verify(directory, matches: complete.identity)
+                var revised: [String: FileEntry] = [:]
+                var newIdentities: [String: FileIdentity] = [:]
+                var contentChanged: Set<String> = []
+                var attributesChanged: Set<String> = []
+                for (url, effect) in paths {
+                    let current = try FileIdentity.existing(url)
+                    if let current {
+                        if let entry = try DirectoryReader.entry(at: url, showHidden: hidden) {
+                            revised[entry.id] = entry
+                        }
+                        newIdentities[url.path] = current
+                    }
+                    if effect.contains(.content) { contentChanged.insert(url.path) }
+                    if effect.contains(.attributes) || identities[url.path] != current { attributesChanged.insert(url.path) }
+                }
+                var changedPaths = Set(paths.keys.map(\.path)).union(revised.keys)
+                let patch = try DirectoryReader.replacing(old, with: revised, paths: changedPaths, showHidden: hidden)
+                changedPaths.formUnion(patch.renamed.keys)
+                try DirectoryEventRoot.verify(directory, matches: complete.identity)
+                return (patch, patch.entries != old, changedPaths, newIdentities, contentChanged, attributesChanged)
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.listing == version, self.directory == directory, self.readChanges else { return }
+                self.readChanges = false
+                switch result {
+                case .success(let (patch, changed, changedPaths, identities, contents, attributes)):
+                    for path in paths.keys { self.knownFileIdentities[path.path] = identities[path.path] }
+                    FileDetailCache.shared.invalidate(paths: attributes.union(contents))
+                    self.updateFileVersions(contents: contents, attributes: attributes)
+                    var renames = Dictionary(change.renames.map { ($0.key.path, $0.value.path) }, uniquingKeysWith: { _, latest in latest })
+                    renames.merge(patch.renamed) { supplied, _ in supplied }
+                    self.restoreRenamedSelection(renames)
+                    if changed {
+                        self.directoryRows = patch.entries
+                        self.listingRevision += 1
+                    }
+                    if changed || (self.sortColumn != nil && !attributes.isEmpty) { self.updateRows(changedPaths: changedPaths) }
+                    else { self.applyPendingSelection() }
+                case .failure:
+                    self.invalidateFileChanges(change)
+                    self.restoreRenamedSelection(change.renames)
+                    self.reload()
+                }
+                self.refreshSchedule.drain()
+            }
+        }
+    }
+
+    private func invalidateFileChanges(_ change: DirectoryChange) {
+        let paths = Set(change.paths.keys.map(\.path))
+        FileDetailCache.shared.invalidate(paths: paths, roots: change.roots)
+        updateFileVersions(contents: Set(change.paths.filter { $0.value.contains(.content) }.keys.map(\.path)), attributes: paths)
+    }
+
+    private func restoreRenamedSelection(_ renames: [URL: URL]) {
+        restoreRenamedSelection(Dictionary(renames.map { ($0.key.path, $0.value.path) }, uniquingKeysWith: { _, latest in latest }))
+    }
+
+    private func restoreRenamedSelection(_ renames: [String: String]) {
+        let selected = selection.union(pendingSelection).intersection(renames.keys)
+        selection.subtract(selected)
+        pendingSelection.subtract(selected)
+        for old in selected {
+            if let new = renames[old] { pendingSelection.insert(new) }
+        }
+    }
+
+    private func updateFileVersions(contents: Set<String>, attributes: Set<String>) {
+        if !contents.isEmpty || !attributes.isEmpty { CloudStatusCache.shared.invalidate(contents.union(attributes)) }
+        if !contents.isEmpty {
+            fileRevisionCounter += 1
+            for path in contents { fileContentRevisions[path] = fileRevisionCounter }
+        }
+        if !attributes.isEmpty {
+            attributeGeneration += 1
+            for path in attributes { fileAttributeRevisions[path] = attributeGeneration }
+        }
+        if fileContentRevisions.count > 10_000 {
+            fileContentRevisions = fileContentRevisions.filter { selection.contains($0.key) || observedAttributes.contains($0.key) }
+        }
+        if fileAttributeRevisions.count > 10_000 {
+            fileAttributeRevisions = fileAttributeRevisions.filter { selection.contains($0.key) || observedAttributes.contains($0.key) }
+        }
+    }
+
+    func noteVisibleAttributes(_ path: String) {
+        if observedAttributes.count >= 512 { observedAttributes = [] }
+        observedAttributes.insert(path)
+    }
+
+    private func invalidateVisibleAttributes() {
+        let paths = observedAttributes.union(selection)
+        FileDetailCache.shared.invalidate(paths: paths, roots: Set(eventRoots.map(\.display)))
+        updateFileVersions(contents: [], attributes: paths)
+        if paths.isEmpty { attributeGeneration += 1 }
     }
 
     private func refreshSearch() {
@@ -591,6 +1074,9 @@ final class Pane: Identifiable {
     func setHidden(_ value: Bool) {
         guard showHidden != value else { return }
         showHidden = value
+        completeListing = nil
+        rowRequestRevision += 1
+        pendingRows = nil
         guard observing else { directoryNeedsRefresh = true; return }
         outline.refresh(showHidden: value)
         stopListing()
@@ -602,7 +1088,8 @@ final class Pane: Identifiable {
         directoryRead?.cancel()
         directoryRead = nil
         readingDirectory = nil
-        reloadAgain = false
+        readChanges = false
+        readingLibrary = false
         publishingListing = false
         recentFilesQuery?.cancel()
         recentFilesQuery = nil
@@ -612,12 +1099,12 @@ final class Pane: Identifiable {
         loading = false
     }
 
-    func reload() {
-        guard observing else { return }
+    func reload(force: Bool = true) {
+        guard observing, watcherSetup == nil else { return }
         let networkVolume = location?.volume?.smbURL != nil ? location?.volume : nil
         let target = directory ?? (networkVolume == nil ? nil : location?.availableURL)
         if let target, target == readingDirectory {
-            reloadAgain = true
+            refreshSchedule.submit(DirectoryChange(roots: [target], immediate: true))
             return
         }
         stopListing()
@@ -632,65 +1119,119 @@ final class Pane: Identifiable {
             return
         }
         if resourceLibraryID != nil {
-            reloadLibrary(version: version)
+            reloadLibrary(version: version, force: force)
             return
         }
         guard let directory = target else {
             invalidateSearchResults()
             if let location { message = "「\(location.name)」离线 · \(location.url.path)" }
-            directoryRows = []
-            clearPresentation()
+            discardDirectoryRows()
             return
         }
 
-        let cancel = CancellationFlag()
         let showHidden = showHidden
-        directoryRead = cancel
+        let previous = completeListing.flatMap { $0.url == directory && $0.hidden == showHidden ? $0.identity : nil }
+        let oldItems = directoryRows
+        let previewsAllowed = previous == nil && !isSearch && sortColumn == nil
         readingDirectory = directory
         loading = true
-        directoryWorker.async { [weak self] in
-            let result = Result {
-                try DirectoryReader.entries(in: directory, showHidden: showHidden, cancel: cancel, includeDetailMetadata: false)
-            }
-            guard !cancel.isCancelled else { return }
-            Task { @MainActor in
-                guard let self, self.listing == version else { return }
-                let again = self.reloadAgain
+        directoryRead = Task { [weak self] in
+            do {
+                let snapshot = try await DirectoryListingStore.shared.fetch(directory, hidden: showHidden, force: force,
+                    onCached: { [weak self] cached in
+                        guard let self, self.listing == version, self.readingDirectory == directory, previous == nil else { return }
+                        self.completeListing = (directory, showHidden, cached.identity)
+                        self.directoryRows = cached.entries
+                        self.listingRevision += 1
+                        self.updateRows(keepSelection: true, applyPending: false)
+                    }, onPreview: { [weak self] preview in
+                        guard let self, self.listing == version, self.readingDirectory == directory, previewsAllowed,
+                              self.completeListing == nil, !self.isSearch, self.sortColumn == nil else { return }
+                        self.directoryRows = preview
+                        self.listingRevision += 1
+                        self.updateRows(keepSelection: true, applyPending: false)
+                    })
+                let unchanged = previous?.sameObject(as: snapshot.identity) == true
+                    ? await Task.detached(priority: .userInitiated) {
+                        oldItems.count == snapshot.entries.count && Set(oldItems) == Set(snapshot.entries)
+                    }.value : false
+                try Task.checkCancellation()
+                guard let self, self.listing == version, self.readingDirectory == directory else { return }
+                if let mount = networkVolume {
+                    Library.shared.interruptedNetworkMounts.remove(mount.root.path)
+                    self.directory = directory
+                }
+                if let previous, !previous.sameObject(as: snapshot.identity) {
+                    self.invalidateSearchResults()
+                    self.discardDirectoryRows()
+                }
+                self.message = nil
+                self.completeListing = (directory, showHidden, snapshot.identity)
                 self.readingDirectory = nil
                 self.directoryRead = nil
-                self.listingRevision += 1
-                switch result {
-                case .success(let items):
-                    if let mount = networkVolume {
-                        Library.shared.interruptedNetworkMounts.remove(mount.root.path)
-                        self.directory = directory
-                    }
-                    self.message = nil
-                    self.directoryRows = items
-                case .failure(let error):
-                    let interrupted = networkVolume != nil && SMBMount.connectionInterrupted(error)
-                    if interrupted, let mount = networkVolume {
-                        Library.shared.interruptedNetworkMounts.insert(mount.root.path)
-                        self.invalidateSearchResults()
-                    }
-                    if networkVolume != nil, SMBMount.directoryMissing(error), let location = self.location {
-                        self.directory = nil
-                        self.invalidateSearchResults()
-                        self.message = "「\(location.name)」离线 · \(location.url.path)"
-                    } else {
-                        self.message = "\(interrupted ? "网络连接已中断" : "无法读取") \(directory.path)\n\(error.localizedDescription)"
-                    }
-                    self.directoryRows = []
+                if !unchanged {
+                    self.directoryRows = snapshot.entries
+                    self.listingRevision += 1
                 }
-                if !self.isSearch || self.directory == nil {
+                let needsAttributeSort = self.sortColumn != nil && self.rowConfiguration?.attributeRevision != self.attributeGeneration
+                if !self.isSearch, !unchanged || self.preparingRows || needsAttributeSort {
                     self.publishingListing = true
                     self.updateRows()
                 } else {
                     self.loading = false
+                    self.applyPendingSelection()
                 }
-                if again { self.refreshContents() }
+                self.refreshSchedule.drain()
+            } catch {
+                let identity = await Task.detached(priority: .utility) { try? FileIdentity(directory, follow: true) }.value
+                guard !Task.isCancelled, let self, self.listing == version, self.readingDirectory == directory else { return }
+                self.readingDirectory = nil
+                self.directoryRead = nil
+                self.loading = false
+                let interrupted = networkVolume != nil && SMBMount.connectionInterrupted(error)
+                if interrupted, let mount = networkVolume { Library.shared.interruptedNetworkMounts.insert(mount.root.path) }
+                if identity == nil && SMBMount.directoryMissing(error), let location = self.location {
+                    self.directory = nil
+                    self.message = "「\(location.name)」离线 · \(location.url.path)"
+                } else {
+                    self.message = "\(interrupted ? "网络连接已中断" : "无法读取") \(directory.path)\n\(error.localizedDescription)"
+                }
+                if interrupted || Self.accessDenied(error)
+                    || identity.map({ current in self.completeListing?.identity.sameObject(as: current) == true }) != true {
+                    self.invalidateSearchResults()
+                    self.discardDirectoryRows()
+                }
+                self.refreshSchedule.drain()
             }
         }
+    }
+
+    private func discardDirectoryRows() {
+        if let previous = completeListing {
+            let roots: Set<URL> = [previous.url]
+            invalidateFileChanges(DirectoryChange(roots: roots))
+            if Library.shared.settings.cachesFolderSizes == true {
+                FolderSizeCache.shared.invalidate(paths: [], roots: roots)
+            }
+            outline.reset()
+        }
+        completeListing = nil
+        if !directoryRows.isEmpty || !rows.isEmpty {
+            directoryRows = []
+            listingRevision += 1
+            selection = []
+            clearPresentation()
+        }
+    }
+
+    private static func accessDenied(_ error: Error) -> Bool {
+        let error = error as NSError
+        if error.domain == NSPOSIXErrorDomain { return [Int(EACCES), Int(EPERM)].contains(error.code) }
+        if error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoPermissionError { return true }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError, underlying !== error {
+            return accessDenied(underlying)
+        }
+        return false
     }
 
     private func reloadRecentFiles(version: Int) {
@@ -725,59 +1266,117 @@ final class Pane: Identifiable {
                         self.listingRevision += 1
                         self.loading = false
                         self.updateRows()
+                        self.refreshSchedule.drain()
                     }
                 }
             case .failure(let error):
                 self.loading = false
                 self.message = error.localizedDescription
+                self.refreshSchedule.drain()
             }
         }
     }
 
-    private func reloadLibrary(version: Int) {
+    private func reloadLibrary(version: Int, affected: Set<String>? = nil, force: Bool) {
         guard let library = resourceLibrary else {
-            let message = "资料库已移除。"
-            self.message = message
-            directoryRows = []
-            clearPresentation()
+            message = "资料库已移除。"
+            discardDirectoryRows()
             loading = false
             return
         }
-        let showHidden = showHidden
+        let hidden = showHidden
+        let cached = libraryListings
+        let errors = libraryErrors
+        let hasSelection = !selection.isEmpty
         loading = true
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = library.contents(showHidden: showHidden)
-            Task { @MainActor in
-                guard let self, self.listing == version else { return }
-                self.directoryRows = result.rows
-                self.missingLibraryMembers = result.missing
-                self.listingRevision += 1
-                self.loading = false
-                self.message = nil
-                self.updateRows()
+        readingLibrary = true
+        directoryRead = Task { [weak self] in
+            let members = await Task.detached(priority: .userInitiated) {
+                library.members.map { ($0, $0.availableURL) }
+            }.value
+            guard !Task.isCancelled else { return }
+            var fragments: [String: [FileEntry]] = [:]
+            var missing: [String: String] = [:]
+            for (member, available) in members {
+                guard !Task.isCancelled else { return }
+                guard let url = available else {
+                    missing[member.id] = member.url.path + " · 卷离线"
+                    continue
+                }
+                if let affected, !affected.contains(url.path), !affected.contains(member.url.path) {
+                    if let entries = cached[member.id] { fragments[member.id] = entries; continue }
+                    if let error = errors[member.id] { missing[member.id] = error; continue }
+                }
+                do {
+                    let snapshot = try await DirectoryListingStore.shared.fetch(url, hidden: hidden, force: force)
+                    fragments[member.id] = snapshot.entries
+                } catch {
+                    if Task.isCancelled { return }
+                    missing[member.id] = member.url.path + " · " + error.localizedDescription
+                }
             }
+            let entries = await Task.detached(priority: .userInitiated) { [fragments] in
+                var seen: Set<String> = []
+                return library.members.flatMap { member in
+                    (fragments[member.id] ?? []).filter { seen.insert($0.id).inserted }
+                }
+            }.value
+            guard !Task.isCancelled, let self, self.listing == version else { return }
+            self.libraryListings = fragments
+            self.libraryErrors = missing
+            self.missingLibraryMembers = library.members.compactMap { missing[$0.id] }
+            self.readingLibrary = false
+            self.directoryRead = nil
+            self.loading = false
+            self.message = nil
+            if self.directoryRows != entries {
+                self.directoryRows = entries
+                self.listingRevision += 1
+                self.updateRows(keepSelection: hasSelection && affected == nil && self.presentation.rows.isEmpty)
+            } else {
+                self.applyPendingSelection()
+            }
+            self.refreshSchedule.drain()
         }
     }
 
-    func setSort(_ sort: DirectorySort, ascending: Bool, byRecentAccess: Bool = false) {
+    func setSort(_ sort: DirectorySort, ascending: Bool, byRecentAccess: Bool = false, globally: Bool = false) {
         let useRecentAccess = isRecentFiles && byRecentAccess
         guard sortsByRecentAccess != useRecentAccess || self.sort != sort || self.ascending != ascending || sortColumn != nil else { return }
         if isRecentFiles {
             recentFilesOrder = useRecentAccess ? nil : Order(sort: sort, ascending: ascending)
         } else {
+            usesGlobalSort = globally
             folderOrder = Order(sort: sort, ascending: ascending)
+            if globally {
+                var settings = Library.shared.settings
+                settings.fileSort = sort
+                settings.fileSortAscending = ascending
+                settings.fileSortColumn = nil
+                Library.shared.settings = settings
+            }
         }
         updateRows()
     }
 
-    func setSort(column: DetailColumn, ascending: Bool) {
+    func setSort(column: DetailColumn, ascending: Bool, globally: Bool = false) {
         guard column != .check else { return }
         if let sort = column.directorySort {
-            setSort(sort, ascending: ascending)
+            setSort(sort, ascending: ascending, globally: globally)
         } else if sortColumn != column || self.ascending != ascending {
             let order = Order(ascending: ascending, column: column)
             if isRecentFiles { recentFilesOrder = order }
-            else { folderOrder = order }
+            else {
+                usesGlobalSort = globally
+                folderOrder = order
+                if globally {
+                    var settings = Library.shared.settings
+                    settings.fileSort = folderOrder.sort
+                    settings.fileSortAscending = ascending
+                    settings.fileSortColumn = column
+                    Library.shared.settings = settings
+                }
+            }
             updateRows()
         }
     }
@@ -785,6 +1384,12 @@ final class Pane: Identifiable {
     func setGrouping(_ grouping: FileGrouping) {
         guard self.grouping != grouping else { return }
         self.grouping = grouping
+        updateRows()
+    }
+
+    func useGlobalSort() {
+        guard !isRecentFiles else { return }
+        usesGlobalSort = true
         updateRows()
     }
 
@@ -931,23 +1536,38 @@ final class Pane: Identifiable {
         }
     }
 
-    private func updateRows(keepSelection: Bool = false, changedBranch: String? = nil) {
-        rowRequestRevision += 1
+    private func updateRows(keepSelection: Bool = false, applyPending: Bool = true, changedBranch: String? = nil,
+                            changedPaths: Set<String> = []) {
+        guard observing else { return }
         let tree = showsFileTree
         let order = RowOrder(sort: sortsByRecentAccess ? nil : sort, column: sortColumn, ascending: ascending,
                              folderSizes: sort == .size && Library.shared.settings.cachesFolderSizes == true
                                  ? FolderSizeCache.shared.cachedSizes : [:])
+        let configuration = RowConfiguration(revision: isSearch ? searchRowsRevision : directoryRowsRevision,
+                                             search: isSearch, filter: scope == .current ? query : "",
+                                             order: order, grouping: grouping, treeRevision: tree ? outline.revision : nil,
+                                             attributeRevision: sortColumn == nil ? 0 : attributeGeneration)
+        if let newest = pendingRows ?? currentRows, newest.configuration == configuration,
+           newest.applyPending == applyPending, newest.keepSelection == keepSelection, !newest.cancel.isCancelled { return }
+        if !preparingRows, configuration == rowConfiguration {
+            finishRows(keepSelection: keepSelection, applyPending: applyPending)
+            return
+        }
+        rowRequestRevision += 1
+        currentRows?.cancel.cancel()
+        let expanded = tree ? outline.listings : nil
         let treeUpdate = !preparingRows && pendingRows == nil
             ? changedBranch.map { TreeUpdate(parent: $0, fromRevision: rowsRevision) } : nil
         let request = RowRequest(
             revision: rowRequestRevision, source: isSearch ? searchRows : directoryRows,
-            filter: scope == .current ? query : "", order: order, grouping: grouping,
-            keepSelection: keepSelection, expandedDirectories: tree ? outline.listings : nil,
+            filter: configuration.filter, order: order, grouping: grouping,
+            keepSelection: keepSelection, applyPending: applyPending, expandedDirectories: expanded,
             cachedVersions: tree ? outline.cachedVersions : [], rootRevision: directoryRowsRevision,
-            treeCache: presentation.treeSort, treeUpdate: treeUpdate
+            treeCache: presentation.treeSort, treeUpdate: treeUpdate, configuration: configuration,
+            previousConfiguration: rowConfiguration, previous: presentation, baseRevision: rowsRevision, changedPaths: changedPaths
         )
-        if request.order.column == nil, request.source.count < 512,
-           (request.expandedDirectories?.values.reduce(0) { $0 + $1.entries.count } ?? 0) < 512 {
+        let work = request.source.count + (expanded?.values.reduce(0) { $0 + $1.entries.count } ?? 0)
+        if request.order.column == nil, work <= 128 {
             pendingRows = nil
             applyRows(request.prepare(), for: request)
         } else {
@@ -960,12 +1580,16 @@ final class Pane: Identifiable {
         guard !preparingRows, let request = pendingRows else { return }
         pendingRows = nil
         preparingRows = true
+        currentRows = request
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = autoreleasepool { request.prepare() }
             Task { @MainActor in
                 guard let self else { return }
                 self.preparingRows = false
-                if self.rowRequestRevision == request.revision { self.applyRows(result, for: request) }
+                self.currentRows = nil
+                if self.rowRequestRevision == request.revision, !request.cancel.isCancelled {
+                    self.applyRows(result, for: request)
+                }
                 self.preparePendingRows()
             }
         }
@@ -974,20 +1598,28 @@ final class Pane: Identifiable {
     private func clearPresentation() {
         rowRequestRevision += 1
         pendingRows = nil
+        currentRows?.cancel.cancel()
+        rowConfiguration = nil
+        if !presentation.rows.isEmpty { rowsRevision += 1 }
         presentation = RowPresentation()
-        rowsRevision += 1
     }
 
     private func applyRows(_ result: RowPresentation, for request: RowRequest) {
+        DirectoryMetrics.event("Publish Rows", count: result.rows.count)
+        if result.contentChanged { rowsRevision += 1 }
         presentation = result
-        rowsRevision += 1
-        if !request.keepSelection { selection = selection.filter { result.indexes[$0] != nil } }
-        applyPendingSelection()
+        rowConfiguration = request.configuration
+        finishRows(keepSelection: request.keepSelection, applyPending: request.applyPending)
+    }
+
+    private func finishRows(keepSelection: Bool, applyPending: Bool) {
+        if !keepSelection { selection = selection.filter { presentation.indexes[$0] != nil } }
+        if applyPending { applyPendingSelection() }
         if publishingListing {
             publishingListing = false
             loading = false
         }
-        if restoreScroll, !result.rows.isEmpty {
+        if restoreScroll, !rows.isEmpty {
             restoreScroll = false
             scrollRequest += 1
         }

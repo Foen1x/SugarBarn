@@ -6,6 +6,20 @@ public enum CloudFileStatus: String, Hashable, Sendable {
     case placeholder = "云端占位", downloading = "正在下载", downloaded = "已下载", current = "已下载 · 最新"
     case failed = "下载失败"
 
+    public static func metadata(at url: URL) throws -> Self? {
+        let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey])
+        if values.isUbiquitousItem == true, let status = read(url, ubiquitous: true) { return status }
+        var info = stat()
+        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return lstat(path, &info)
+        }
+        guard result == 0 else { throw posixError(errno, url) }
+        guard info.st_mode & UInt16(S_IFMT) != UInt16(S_IFLNK) else { return nil }
+        if info.st_flags & UInt32(SF_DATALESS) != 0 { return .placeholder }
+        return CloudLocations.contains(url) ? .downloaded : nil
+    }
+
     static func read(_ url: URL, ubiquitous: Bool) -> Self? {
         let cloud = ubiquitous || CloudLocations.contains(url)
         guard cloud else { return nil }

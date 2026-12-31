@@ -19,8 +19,8 @@ struct MetadataInspector: View {
     private var entries: [FileEntry] { browser.pane.selected }
     private var typedTag: String { tag.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var selection: InspectorSelection {
-        InspectorSelection(pane: browser.pane.id, paths: entries.map(\.id), revision: browser.operations.revision,
-                           listing: browser.pane.listingRevision)
+        InspectorSelection(pane: browser.pane.id, paths: entries.map(\.id),
+                           revisions: entries.map { browser.pane.fileAttributeRevisions[$0.id, default: 0] })
     }
 
     var body: some View {
@@ -137,7 +137,8 @@ struct MetadataInspector: View {
                 let result = try await FileWorker.run { FileMetadata.editTag(tag, add: add, references: targets) }
                 if result.completed > 0 {
                     browser.operations.notice = OperationNotice(title: "已更新 \(result.completed) 项的 Finder 标签")
-                    browser.operations.revision += 1
+                    DirectoryChanges.shared.submit(DirectoryChange(paths: targets.map { $0.location.url },
+                                                                  effect: .attributes, immediate: true))
                 }
                 if !result.failures.isEmpty { outcome = result }
             } catch { showError("无法编辑标签", error.localizedDescription) }
@@ -147,8 +148,7 @@ struct MetadataInspector: View {
     private struct InspectorSelection: Hashable {
         let pane: UUID
         let paths: [String]
-        let revision: Int
-        let listing: Int
+        let revisions: [Int]
     }
 }
 
@@ -295,7 +295,8 @@ struct PermissionsSheet: View {
             defer { applying = false }
             do {
                 result = try await FileWorker.run { FileMetadata.applyPermissions(change, preview: preview) }
-                browser.operations.revision += 1
+                DirectoryChanges.shared.submit(DirectoryChange(paths: preview.targets.map { $0.location.url },
+                                                              effect: .attributes, immediate: true))
             } catch { showError("无法修改权限", error.localizedDescription) }
         }
     }

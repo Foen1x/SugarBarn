@@ -298,7 +298,7 @@ extension Browser {
         return "\(listed)\(blocked.count > 4 ? "等 \(blocked.count) 项" : "") 的来源只读或无写入权限"
     }
 
-    func renameCommand(_ entries: [FileEntry], pane: Pane) -> FileCommand {
+    func renameCommand(_ entries: [FileEntry], pane: Pane, inline: Bool = true) -> FileCommand {
         FileCommand(title: entries.count > 1 ? "批量重命名…" : "重命名",
                     icon: "pencil", hint: settings.keys.renameHint, key: "rename",
                     reason: entries.isEmpty ? "请选择项目" : writeIssue(entries)) { [weak self] in
@@ -308,7 +308,7 @@ extension Browser {
             }
             guard let self, let entry = entries.first, self.check([entry]) else { return }
             let reference = FileReference(entry.url)
-            if pane.showsSource {
+            if !inline || pane.showsSource {
                 self.renameResult(entry, reference: reference, in: pane)
                 return
             }
@@ -368,6 +368,13 @@ extension Browser {
         }
     }
 
+    func finderInformationCommand(_ urls: [URL]) -> FileCommand {
+        FileCommand(title: "显示简介", icon: "info.circle", key: "finderInfo") {
+            do { try FinderInformation.show(urls) }
+            catch { showError("无法显示简介", error.localizedDescription) }
+        }
+    }
+
     func contextMenu(pane: Pane, entries: [FileEntry]) -> NSMenu {
         let (object, parts) = contextCommands(pane: pane, entries: entries)
         return configuredMenu(object, defaults: parts)
@@ -399,7 +406,7 @@ extension Browser {
             let actions = [createCommand(pane.directory, folder: true), pasteCommand(pane.directory)]
                 .map { $0.validating(references) }
             return (.background, MenuParts(
-                primary: actions + [FileCommand(title: "刷新", icon: "arrow.clockwise", key: "refresh") { pane.reload() }],
+                primary: actions + [FileCommand(title: "刷新", icon: "arrow.clockwise", key: "refresh") { pane.refreshContents() }],
                 more: [createCommand(pane.directory, folder: false).validating(references),
                        terminalCommand(pane.directory).validating(references), hiddenCommand()] + sortCommands(pane) + groupCommands(pane)))
         }
@@ -420,36 +427,42 @@ extension Browser {
         let archive = archiveCommand(entries, in: pane)
         if entries.count > 1 {
             return (.selection, MenuParts(primary: checked(standard + transfers),
-                more: checked([archive]),
+                more: checked([archive, finderInformationCommand(entries.map(\.url))]),
                 last: checked([trash])))
         }
         let entry = entries[0]
         var more = [
             archive,
             FileCommand(title: "获取信息", icon: "info.circle", key: "info") { if self.check([entry]) { self.info = entry } },
+            finderInformationCommand([entry.url]),
             FileCommand(title: "在访达中显示", icon: "finder", key: "reveal") {
                 if self.check([entry]) { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
             }
         ]
         if entry.browsable {
             let directory = directoryCommands(entry.url, at: pane)
-            let first = (pane.showsSource ? [open, locateCommand(entry)] : directory) + [path, stack]
+            let first = (pane.showsSource ? [open, locateCommand(entry)] : directory) + [path, stack, rename]
             let additional = (pane.showsSource ? Array(directory.dropFirst()) : []) +
                 [terminalCommand(entry.url), systemTerminalCommand(entry.url)]
             return (pane.showsSource ? .searchResult : .directory, MenuParts(primary: checked(first + transfers),
                 more: checked([pasteCommand(entry.url)] + more + additional +
-                    [pinDirectoryCommand(entry.url), rename]),
+                    [pinDirectoryCommand(entry.url)]),
                 last: checked([trash])))
         }
         more.append(FileCommand(title: "标签与属性", icon: "tag", key: "inspector") {
             if !self.moduleInspectorVisible { self.inspectorCommand().perform() }
         })
-        more.insert(.init(title: "选择打开方式…", icon: "app.dashed", key: "openWith") { self.openWith(entry) }, at: 0)
+        more.insert(contentsOf: [
+            .init(title: "选择本次打开方式…", icon: "app.dashed", key: "openWith") { self.openWith(entry) },
+            .init(title: "选择类型打开方式…", icon: "app.badge.checkmark", key: "defaultOpenWith") {
+                self.openWith(entry, setsDefault: true)
+            }
+        ], at: 0)
         more.append(.init(title: "加入收藏", icon: "star", key: "favorite") { if self.check([entry]) { self.library.favorite(entry.url) } })
-        var first = pane.showsSource ? [open, locateCommand(entry), path, stack] : standard
+        var first = pane.showsSource ? [open, locateCommand(entry), path, stack, rename] : standard
         let extract = archiveCommand(entries, in: pane, extracting: true)
         if extract.enabled { first.append(extract) }
-        if pane.showsSource { more += [preview, rename] }
+        if pane.showsSource { more.append(preview) }
         return (pane.showsSource ? .searchResult : .file,
                 MenuParts(primary: checked(first + transfers), more: checked(more), last: checked([trash])))
     }
@@ -469,7 +482,9 @@ extension Browser {
             let selected = !pane.sortsByRecentAccess && pane.sortColumn == nil && pane.sort == sort
             let ascending = selected ? !pane.ascending : true
             let icon = selected ? (pane.ascending ? "chevron.up" : "chevron.down") : "arrow.up.arrow.down"
-            return .init(title: "按\(sort.rawValue)排序", icon: icon, key: sort.menuKey) { pane.setSort(sort, ascending: ascending) }
+            return .init(title: "按\(sort.rawValue)排序", icon: icon, key: sort.menuKey) {
+                pane.setSort(sort, ascending: ascending, globally: true)
+            }
         }
     }
 
@@ -529,10 +544,14 @@ extension Browser {
             terminalCommand(url),
             archiveCommand(entries, in: pane),
             .init(title: "获取信息", icon: "info.circle", key: "info") { self.info = try? FileEntry(url) },
+            finderInformationCommand([url]),
             systemTerminalCommand(url)
         ]
-        let commands = directoryCommands(url, at: pane) + [path, stackCommand(entries), copyCommand(entries),
-            copyCommand(entries, cut: true, showsSource: pane.showsSource), shareCommand(entries)]
+        var commands = directoryCommands(url, at: pane) + [path, stackCommand(entries)]
+        if url.path != "/", (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume != true {
+            commands.append(renameCommand(entries, pane: pane, inline: false))
+        }
+        commands += [copyCommand(entries), copyCommand(entries, cut: true, showsSource: pane.showsSource), shareCommand(entries)]
         return MenuParts(primary: commands.map { $0.validating([reference]) },
                          more: details.map { $0.validating([reference]) })
     }
