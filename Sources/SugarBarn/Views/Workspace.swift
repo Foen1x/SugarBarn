@@ -421,7 +421,7 @@ private struct PaneContainer: View {
                             folderSizesEnabled: browser.settings.cachesFolderSizes == true,
                             contentRevisions: pane.fileContentRevisions, attributeRevisions: pane.fileAttributeRevisions,
                             rowsRevision: pane.rowsRevision, rowIndexes: pane.presentation.indexes,
-                            treeRows: pane.presentation.treeRows,
+                            treeRows: pane.presentation.treeRows, showsHiddenFiles: browser.settings.hidden,
                             treeUpdate: pane.presentation.treeUpdate, rowDifference: pane.presentation.rowDifference,
                             fileIconTheme: browser.selectedFileIconTheme,
                             fileIconThemeRevision: FileIconThemeStore.shared.revision,

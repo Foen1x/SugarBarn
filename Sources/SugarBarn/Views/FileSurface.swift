@@ -37,6 +37,19 @@ final class FileTable: NSTableView, FileInputSurface {
         actions?.activate()
         return super.becomeFirstResponder()
     }
+    override func mouseDown(with event: NSEvent) {
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        let column = tableColumns.firstIndex { $0.identifier.rawValue == "name" }
+        let label = column.flatMap { column in
+            row >= 0 ? (view(atColumn: column, row: row, makeIfNecessary: false) as? FileNameCell)?.textField : nil
+        }
+        actions?.trackRenameClick(event, in: self, row: row, label: label)
+        super.mouseDown(with: event)
+    }
+    override func mouseDragged(with event: NSEvent) {
+        actions?.cancelRenameClick()
+        super.mouseDragged(with: event)
+    }
     override func keyDown(with event: NSEvent) {
         if window?.firstResponder === self && actions?.key(event) == true { return }
         super.keyDown(with: event)
@@ -92,9 +105,18 @@ private final class FileNameCell: NSTableCellView {
     let disclosure = FileDisclosureButton()
     var indentation: NSLayoutConstraint?
     var cloudTask: Task<Void, Never>?
+    private lazy var disclosurePresence: DirectoryDisclosure = {
+        let presence = DirectoryDisclosure()
+        presence.didChange = { [weak self] canExpand in self?.disclosure.isHidden = !canExpand }
+        return presence
+    }()
+    var disclosureRequest: DirectoryDisclosure.Request? {
+        didSet { disclosurePresence.observe(window == nil ? nil : disclosureRequest) }
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        disclosurePresence.observe(window == nil ? nil : disclosureRequest)
         if window == nil { cloudTask?.cancel(); cloudTask = nil }
     }
 }
@@ -136,10 +158,17 @@ final class FileGrid: NSCollectionView, FileInputSurface {
         return super.becomeFirstResponder()
     }
     override func mouseDown(with event: NSEvent) {
+        let hit = indexPathForItem(at: convert(event.locationInWindow, from: nil))
+        let label = hit.flatMap { (item(at: $0) as? IconItem)?.name }
+        actions?.trackRenameClick(event, in: self, row: hit.flatMap { actions?.row(for: $0) } ?? -1, label: label)
         super.mouseDown(with: event)
         if event.clickCount == 2, let index = indexPathForItem(at: convert(event.locationInWindow, from: nil)) {
             if let row = actions?.row(for: index) { actions?.open(row) }
         }
+    }
+    override func mouseDragged(with event: NSEvent) {
+        actions?.cancelRenameClick()
+        super.mouseDragged(with: event)
     }
     override func keyDown(with event: NSEvent) {
         if actions?.key(event) == true { return }
@@ -338,6 +367,7 @@ struct FileSurface: NSViewRepresentable {
     var rowsRevision = 0
     var rowIndexes: [String: Int] = [:]
     var treeRows: [String: Pane.TreeRow]?
+    var showsHiddenFiles = false
     var treeUpdate: Pane.TreeUpdate?
     var rowDifference: Pane.RowDifference?
     var fileIconTheme = FileIconTheme.system
@@ -409,6 +439,7 @@ struct FileSurface: NSViewRepresentable {
         private let mode: FileSurfaceLayout
         private var editing: (entry: FileEntry, reference: FileReference)?
         private var canceledEdit = false
+        private var renameClick: Task<Void, Never>?
         private var offsetObserver: NSObjectProtocol?
         private weak var scroll: NSScrollView?
         private weak var table: FileTable?
@@ -532,6 +563,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         func detach() {
+            cancelRenameClick()
             if let offsetObserver { NotificationCenter.default.removeObserver(offsetObserver) }
             typeTimeout?.cancel()
             cancelCloudQueries()
@@ -558,6 +590,7 @@ struct FileSurface: NSViewRepresentable {
             let appearanceChanged = source.extensions != next.extensions || source.search != next.search
                 || source.theme != next.theme
                 || source.checkboxes != next.checkboxes || source.marked != next.marked
+                || (next.treeRows != nil && source.showsHiddenFiles != next.showsHiddenFiles)
             let changed = groupsChanged || appearanceChanged || sizeChanged
             let refreshSizes = source.folderSizesEnabled != next.folderSizesEnabled
             let metadataColumns = next.visibleColumns.intersection(FileDetailMetadata.columns)
@@ -969,6 +1002,34 @@ struct FileSurface: NSViewRepresentable {
 
         @objc private func doubleClicked() { if let table { open(table.clickedRow) } }
 
+        func cancelRenameClick() {
+            renameClick?.cancel()
+            renameClick = nil
+        }
+
+        func trackRenameClick(_ event: NSEvent, in view: NSView, row: Int, label: NSTextField?) {
+            cancelRenameClick()
+            guard event.clickCount == 1, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  view.window?.firstResponder === view, editing == nil, !gridUpdating,
+                  rows.indices.contains(row), let label else { return }
+            let entry = rows[row]
+            guard source.pane.selection == [entry.id] else { return }
+            let point = label.convert(event.locationInWindow, from: nil)
+            let width = min(label.bounds.width, ceil(label.attributedStringValue.size().width) + 4)
+            let textBounds = NSRect(x: label.alignment == .center ? label.bounds.midX - width / 2 : label.bounds.minX,
+                                    y: label.bounds.minY, width: width, height: label.bounds.height)
+            guard textBounds.contains(point) else { return }
+            renameClick = Task { [weak self, weak view] in
+                // AppKit still sends its double-click action for a selected item.
+                do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) } catch { return }
+                guard let self, let view, let window = view.window, window.isKeyWindow, window.firstResponder === view,
+                      NSEvent.pressedMouseButtons == 0, self.source.pane.selection == [entry.id],
+                      let row = self.rowByID[entry.id], self.rows[row].id == entry.id else { return }
+                let command = self.source.browser.renameCommand([self.rows[row]], pane: self.source.pane)
+                if command.enabled { command.perform() }
+            }
+        }
+
         func menu(index: Int?) -> NSMenu {
             let entries = menuEntries(index: index)
             return source.browser.contextMenu(pane: source.pane, entries: entries)
@@ -989,6 +1050,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         func beginRightClick(_ event: NSEvent, index: Int?) {
+            cancelRenameClick()
             rightClick = RightClick(origin: event.locationInWindow, entry: index.flatMap {
                 rows.indices.contains($0) ? rows[$0] : nil
             })
@@ -1069,6 +1131,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         func key(_ event: NSEvent) -> Bool {
+            cancelRenameClick()
             if event.keyCode == 110 || event.charactersIgnoringModifiers?.unicodeScalars.first?.value == UInt32(NSMenuFunctionKey),
                event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 showKeyboardMenu()
@@ -1356,6 +1419,7 @@ struct FileSurface: NSViewRepresentable {
                         disclosure.bezelStyle = .disclosure
                         disclosure.target = self
                         disclosure.action = #selector(toggleTreeRow(_:))
+                        disclosure.isHidden = true
                         cell.addSubview(disclosure)
                         let indent = icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5)
                         nameCell.indentation = indent
@@ -1397,7 +1461,8 @@ struct FileSurface: NSViewRepresentable {
                     let state = source.treeRows?[entry.id]
                     nameCell.indentation?.constant = state.map { 7 + FileNameCell.iconSide + 16 * CGFloat(min($0.depth, 24)) } ?? 5
                     let disclosure = nameCell.disclosure
-                    disclosure.isHidden = state == nil || !entry.browsable
+                    nameCell.disclosureRequest = state != nil && entry.browsable
+                        ? DirectoryDisclosure.Request(url: entry.url, showHidden: source.showsHiddenFiles) : nil
                     let expanded = state?.expanded == true
                     disclosure.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right",
                                                accessibilityDescription: nil)
@@ -1770,6 +1835,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         private func beginStackDrag(_ urls: [URL]) {
+            cancelRenameClick()
             let references = urls.map { FileReference($0) }
             FileDragSelection.references = Dictionary(references.map { ($0.location.url.path, $0) },
                                                       uniquingKeysWith: { first, _ in first })

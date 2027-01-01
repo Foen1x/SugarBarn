@@ -239,8 +239,9 @@ final class DirectoryOutline {
                     guard self.foldersOnly, !event.needsRescan else { return true }
                     return !event.isFile || self.foldersSortByDate
                 }
-                let change = DirectoryChange(events: relevant, root: root)
-                    .matching(root, recursive: self.foldersOnly && self.foldersSortByDate)
+                let eventChange = DirectoryChange(events: relevant, root: root)
+                if self.foldersOnly { DirectoryDisclosure.invalidate(eventChange) }
+                let change = eventChange.matching(root, recursive: self.foldersOnly && self.foldersSortByDate)
                 guard !change.paths.isEmpty || !change.roots.isEmpty else { return }
                 DirectoryListingStore.shared.invalidate(change)
                 self.invalidate(branch, change: change)

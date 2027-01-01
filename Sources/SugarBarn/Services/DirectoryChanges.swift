@@ -165,6 +165,7 @@ final class DirectoryChanges {
         routed.roots.formUnion(change.roots.map(physical))
         routed.flush.formUnion(change.flush.map(physical))
         for (old, new) in change.renames { routed.renames[physical(old)] = physical(new) }
+        DirectoryDisclosure.invalidate(routed)
         for (id, receive) in observers where !receive(routed) { observers[id] = nil }
     }
 }

@@ -74,7 +74,22 @@ extension Browser {
     }
 
     func tabCommands(_ tab: BrowserTab) -> MenuParts {
-        MenuParts(primary: [
+        let pane = tab.left
+        let path = pane.remoteLocation?.path.absolute ?? pane.directory?.path ?? pane.location?.url.path
+        let entry = pane.directory.flatMap { url -> FileEntry? in
+            guard pane.resourceLibraryID == nil, url.path != "/",
+                  (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume != true else { return nil }
+            return try? FileEntry(url)
+        }
+        var rename = entry.map { renameCommand([$0], pane: pane, inline: false) }
+            ?? FileCommand(title: "重命名", icon: "pencil", key: "rename", reason: "当前标签没有可重命名的本地文件夹") {}
+        rename.hint = ""
+        return MenuParts(primary: [
+            FileCommand(title: "复制名称", icon: "textformat", key: "copyName") { self.copyText(tab.label) },
+            FileCommand(title: "复制路径", icon: "link", key: "path", reason: path == nil ? "当前标签没有目录路径" : nil) {
+                if let path { self.copyText(path) }
+            },
+            rename,
             FileCommand(title: "复制标签", icon: "plus.square.on.square", key: "duplicateTab") { self.duplicateTab(tab) },
             FileCommand(title: "关闭其他标签", icon: "xmark", key: "closeOthers",
                         reason: tabs.count == 1 ? "没有其他标签" : nil) {

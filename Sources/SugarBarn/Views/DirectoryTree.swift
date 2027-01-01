@@ -410,12 +410,20 @@ private struct FolderTreeRow: View {
     let expanded: Bool
     let setExpanded: (Bool) -> Void
     @Environment(\.appTheme) private var theme
+    @State private var disclosure = DirectoryDisclosure()
 
     var body: some View {
         let url = folder.url
         let name = folder.title ?? (url.path == "/" ? "/" : url.lastPathComponent)
+        let request = DirectoryDisclosure.Request(url: url, showHidden: browser.settings.hidden, foldersOnly: true,
+                                                  watchRoot: isRoot)
         HStack(spacing: 2) {
-            TreeDisclosureButton(name: name, expanded: expanded) { setExpanded(!expanded) }
+            if disclosure.canExpand {
+                TreeDisclosureButton(name: name, expanded: expanded) { setExpanded(!expanded) }
+            } else {
+                Color.clear.frame(width: NavigationFolderIcon.side, height: NavigationFolderIcon.side)
+                    .accessibilityHidden(true)
+            }
             Button {
                 if let pane {
                     browser.activate(pane)
@@ -445,11 +453,14 @@ private struct FolderTreeRow: View {
             .focusable()
             .help(url.path)
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .onKeyPress(.rightArrow) { setExpanded(true); return .handled }
+            .onKeyPress(.rightArrow) { if disclosure.canExpand { setExpanded(true) }; return .handled }
             .onKeyPress(.leftArrow) { setExpanded(false); return .handled }
             .modifier(DirectoryNodeMenu(browser: browser, url: url, pane: pane))
         }
         .padding(.vertical, 3)
+        .onAppear { disclosure.observe(request) }
+        .onChange(of: request) { _, request in disclosure.observe(request) }
+        .onDisappear { disclosure.observe(nil) }
     }
 }
 

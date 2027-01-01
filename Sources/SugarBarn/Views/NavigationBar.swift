@@ -87,12 +87,19 @@ struct NavigationBar: View {
             .labelStyle(.iconOnly)
             .help(["编辑路径", browser.settings.shortcut(for: "address").label].filter { !$0.isEmpty }.joined(separator: "  "))
             .disabled(pane.isHome && editingPath)
-        Button("复制完整地址", systemImage: "doc.on.doc.fill") { browser.copyAddress() }
-            .labelStyle(.iconOnly).help("复制完整地址")
-            .disabled(browser.editableAddress.isEmpty)
-        Button("复制末级目录名", systemImage: "doc.on.doc") { browser.copyText(browser.addressLeaf) }
-            .labelStyle(.iconOnly).help("复制末级目录名")
-            .disabled(browser.addressLeaf.isEmpty)
+        Button { browser.copyAddress() } label: {
+            AddressCopyIcon(kind: .fullPath).frame(width: 16, height: 16)
+        }
+        .accessibilityLabel("复制完整地址")
+        .help("复制完整地址")
+        .disabled(browser.editableAddress.isEmpty)
+
+        Button { browser.copyText(browser.addressLeaf) } label: {
+            AddressCopyIcon(kind: .directoryName).frame(width: 16, height: 16)
+        }
+        .accessibilityLabel("复制末级目录名")
+        .help("复制末级目录名")
+        .disabled(browser.addressLeaf.isEmpty)
     }
 
     private var searchBox: some View {
@@ -236,6 +243,42 @@ private struct AddressHoverRegion: NSViewRepresentable {
 
         override func mouseEntered(with event: NSEvent) { onHover?(true) }
         override func mouseExited(with event: NSEvent) { onHover?(false) }
+    }
+}
+
+private struct AddressCopyIcon: Shape {
+    enum Kind { case fullPath, directoryName }
+
+    let kind: Kind
+
+    func path(in rect: CGRect) -> Path {
+        let outline = StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
+        let back = Path { path in
+            path.move(to: CGPoint(x: 2.5, y: 16.25))
+            path.addLine(to: CGPoint(x: 2.5, y: 4.6))
+            path.addCurve(to: CGPoint(x: 4.6, y: 2.5),
+                          control1: CGPoint(x: 2.5, y: 3.43), control2: CGPoint(x: 3.43, y: 2.5))
+            path.addLine(to: CGPoint(x: 16.25, y: 2.5))
+        }
+        let front = Path(roundedRect: CGRect(x: 6, y: 6, width: 15.5, height: 15.5), cornerRadius: 2.1)
+        var icon = back.strokedPath(outline)
+        icon.addPath(front.strokedPath(outline))
+
+        let dotPositions: [CGFloat] = kind == .fullPath ? [9.25, 12.8] : [11]
+        for x in dotPositions {
+            icon.addEllipse(in: CGRect(x: x - 1.12, y: 14.63, width: 2.24, height: 2.24))
+        }
+        let slashX: CGFloat = kind == .fullPath ? 15.35 : 13.9
+        let slash = Path { path in
+            path.move(to: CGPoint(x: slashX, y: 16.35))
+            path.addLine(to: CGPoint(x: slashX + 3.2, y: 10.45))
+        }
+        icon.addPath(slash.strokedPath(StrokeStyle(lineWidth: 1.55, lineCap: .round)))
+
+        let scale = min(rect.width, rect.height) / 24
+        let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                          tx: rect.midX - 12 * scale, ty: rect.midY - 12 * scale)
+        return icon.applying(transform)
     }
 }
 

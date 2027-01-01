@@ -284,6 +284,68 @@ final class DirectoryPerformanceTests: XCTestCase {
     }
 
     @MainActor
+    func testDisclosureTracksVisibleChildrenInFileAndFolderTrees() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("file.txt")
+        let hidden = root.appendingPathComponent(".folder", isDirectory: true)
+        try Data().write(to: file)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: false)
+        let files = DirectoryDisclosure()
+        let folders = DirectoryDisclosure()
+        files.observe(.init(url: root, showHidden: false))
+        folders.observe(.init(url: root, showHidden: true, foldersOnly: true))
+        try await until { files.canExpand && folders.canExpand }
+        folders.observe(.init(url: root, showHidden: false, foldersOnly: true))
+        try FileManager.default.removeItem(at: file)
+        DirectoryChanges.shared.submit(DirectoryChange(paths: [file]))
+        try await until { !files.canExpand }
+        XCTAssertFalse(folders.canExpand)
+        let child = root.appendingPathComponent("Child", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        DirectoryChanges.shared.submit(DirectoryChange(paths: [child]))
+        try await until { files.canExpand && folders.canExpand }
+        try FileManager.default.removeItem(at: child)
+        DirectoryChanges.shared.submit(DirectoryChange(paths: [child]))
+        try await until { !files.canExpand && !folders.canExpand }
+    }
+
+    @MainActor
+    func testRenamingTabFolderUpdatesOpenTabsAndUndoRestoresTheirPaths() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Before", isDirectory: true)
+        let nested = folder.appendingPathComponent("Nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data().write(to: nested.appendingPathComponent("item.txt"))
+
+        let library = Library.shared
+        let workspace = library.workspace
+        let recentFolders = library.recentFolders
+        defer { library.workspace = workspace; library.recentFolders = recentFolders }
+        let operations = OperationCenter()
+        let browser = Browser(operations: operations)
+        browser.openTab(LocationReference(folder))
+        let sourceTab = browser.tab
+        browser.openTab(at: .init(location: LocationReference(nested), browseRoot: LocationReference(folder)))
+        let commands = browser.tabCommands(sourceTab).primary
+        XCTAssertEqual(commands.prefix(3).map(\.title), ["复制名称", "复制路径", "重命名"])
+        XCTAssertTrue(try XCTUnwrap(commands.first { $0.key == "rename" }).enabled)
+
+        browser.rename(try FileEntry(folder), reference: FileReference(folder), to: "After", pane: sourceTab.left)
+        let renamed = root.appendingPathComponent("After", isDirectory: true)
+        let renamedNested = renamed.appendingPathComponent("Nested", isDirectory: true)
+        try await until { sourceTab.label == "After" && browser.pane.directory?.path == renamedNested.path && !browser.pane.loading }
+        XCTAssertEqual(browser.pane.rows.map(\.name), ["item.txt"])
+        XCTAssertEqual(browser.pane.currentHistoryLocation.browseRoot?.url.path, renamed.path)
+        XCTAssertFalse(sourceTab.left.canBack)
+
+        operations.undo()
+        try await until { sourceTab.label == "Before" && browser.pane.directory?.path == nested.path && !browser.pane.loading }
+        XCTAssertEqual(browser.pane.rows.map(\.name), ["item.txt"])
+    }
+
+    @MainActor
     func testLocalChangesUpdateBothPanesAndNoChangeKeepsPresentation() async throws {
         let root = try makeDirectory()
         let other = try makeDirectory()
@@ -546,6 +608,59 @@ final class DirectoryPerformanceTests: XCTestCase {
             }
             coordinator.detach()
         }
+    }
+
+    @MainActor
+    func testSingleClickOnSelectedNameRequestsInlineRenameAndDoubleClickCancelsIt() async throws {
+        _ = NSApplication.shared
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("report.txt")
+        try Data().write(to: file)
+        let entry = try FileEntry(file)
+        let browser = Browser()
+        let pane = Pane(location: LocationReference(root), showHidden: false)
+        try await until { pane.rows.contains(where: { $0.id == entry.id }) }
+        pane.selection = [entry.id]
+        let surface = FileSurface(browser: browser, pane: pane, entries: [entry], selection: [entry.id], extensions: true,
+                                  checkboxes: false, search: false, sort: .name, ascending: true, visibleColumns: [],
+                                  columnWidths: [:], grouping: .none, renameRequest: 0, focusRequest: 0, revealSelection: 0,
+                                  scrollRequest: 0, marked: [], rowIndexes: [entry.id: 0])
+        let coordinator = surface.makeCoordinator()
+        let frame = NSRect(x: 0, y: 0, width: 600, height: 280)
+        let window = RenameTestWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        let scroll = NSScrollView(frame: frame)
+        window.contentView = scroll
+        coordinator.makeTable(in: scroll)
+        coordinator.attach(scroll)
+        defer { coordinator.detach() }
+        coordinator.apply(surface)
+        scroll.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(scroll.documentView as? FileTable)
+        XCTAssertTrue(window.makeFirstResponder(table))
+        let nameColumn = try XCTUnwrap(table.tableColumns.firstIndex { $0.identifier.rawValue == DetailColumn.name.rawValue })
+        let cell = try XCTUnwrap(table.view(atColumn: nameColumn, row: 0, makeIfNecessary: true) as? NSTableCellView)
+        cell.layoutSubtreeIfNeeded()
+        let label = try XCTUnwrap(cell.textField)
+        let point = label.convert(NSPoint(x: 4, y: label.bounds.midY), to: nil)
+
+        func click(count: Int) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                                            clickCount: count, pressure: 1))
+        }
+
+        coordinator.trackRenameClick(try click(count: 1), in: table, row: 0, label: label)
+        coordinator.trackRenameClick(try click(count: 2), in: table, row: 0, label: label)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.05))
+        XCTAssertEqual(pane.renameRequest, 0)
+        coordinator.trackRenameClick(try click(count: 1), in: table, row: 0, label: label)
+        try await until { pane.renameRequest == 1 }
+        XCTAssertEqual(pane.renameItem?.location.id, entry.id)
+    }
+
+    private final class RenameTestWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
     }
 
     @MainActor

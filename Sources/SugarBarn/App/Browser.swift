@@ -102,6 +102,7 @@ final class Browser {
     @ObservationIgnored private var maximizedWindowFrame: NSRect?
     @ObservationIgnored private var preview: FilePreview?
     @ObservationIgnored private var tabExpiry: Task<Void, Never>?
+    @ObservationIgnored private var directoryChanges: DirectoryChanges.Subscription?
 
     init(operations: OperationCenter? = nil) {
         self.operations = operations ?? .shared
@@ -115,6 +116,11 @@ final class Browser {
             activeID = tab.id
         } else if !tabs.contains(where: { $0.id == activeID }) {
             activeID = tabs[0].id
+        }
+        directoryChanges = DirectoryChanges.shared.subscribe { [weak self] change in
+            guard let self else { return false }
+            if !change.renames.isEmpty { self.followRenamedFolders(change.renames) }
+            return true
         }
     }
 
@@ -471,12 +477,7 @@ final class Browser {
                 }) {
                     operations.recordUndo(undo, title: "撤销重命名")
                     if undo.identity.directory { library.followMovedQuickAccessFolders([(entry.url, undo.current)]) }
-                    if undo.identity.directory, let directory = pane.directory,
-                       directory.pathComponents.starts(with: entry.url.pathComponents) {
-                        let destination = directory.pathComponents.dropFirst(entry.url.pathComponents.count)
-                            .reduce(undo.current) { $0.appendingPathComponent($1, isDirectory: true) }
-                        navigate(LocationReference(destination), in: pane, focusFiles: false)
-                    } else if wasPresented, pane.currentHistoryLocation == origin {
+                    if wasPresented, pane.currentHistoryLocation == origin {
                         pane.select(undo.current)
                     }
                     operations.notice = OperationNotice(title: "已重命名为 \(undo.current.lastPathComponent)", location: undo.current)
@@ -485,6 +486,20 @@ final class Browser {
                 }
             } catch { showError("无法重命名「\(entry.name)」", error.localizedDescription) }
         }
+    }
+
+    private func followRenamedFolders(_ renames: [URL: URL]) {
+        let moves = renames.filter { (try? FileIdentity($0.value, follow: true))?.directory == true }
+            .sorted { $0.key.pathComponents.count > $1.key.pathComponents.count }
+        guard !moves.isEmpty else { return }
+        let previous = pane.currentHistoryLocation
+        var changed = false
+        for tab in tabs {
+            if tab.left.followRenamedFolders(moves) { changed = true }
+            if tab.right?.followRenamedFolders(moves) == true { changed = true }
+        }
+        if pane.currentHistoryLocation != previous { recordViewedFolder() }
+        if changed { saveWorkspace() }
     }
 
     func renameResult(_ entry: FileEntry, reference: FileReference, in pane: Pane) {

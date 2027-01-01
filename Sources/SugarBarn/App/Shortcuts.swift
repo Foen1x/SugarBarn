@@ -345,7 +345,9 @@ extension Browser {
         if id.hasPrefix("workspace.") || id.hasPrefix("remoteAction.") {
             return searchableActions().first(where: { $0.id == id })?.command
         }
-        if let command = tabCommands(tab).all.first(where: { $0.key == id && id != "closeTab" }) { return command }
+        if id == "duplicateTab" || id == "closeOthers" {
+            return tabCommands(tab).all.first { $0.key == id }
+        }
         return searchableActions(includeContext: false).first(where: { $0.id == id })?.command
     }
 }

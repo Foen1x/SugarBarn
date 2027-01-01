@@ -660,6 +660,41 @@ final class Pane: Identifiable {
         show(location, selecting: selecting)
     }
 
+    @discardableResult
+    func followRenamedFolders(_ moves: [(key: URL, value: URL)]) -> Bool {
+        func movedURL(_ url: URL, isDirectory: Bool) -> URL? {
+            let components = url.pathComponents
+            guard let (old, new) = moves.first(where: { components.starts(with: $0.key.pathComponents) }) else { return nil }
+            let suffix = components.dropFirst(old.pathComponents.count)
+            guard !suffix.isEmpty else { return URL(fileURLWithPath: new.path, isDirectory: isDirectory) }
+            return new.appendingPathComponent(suffix.joined(separator: "/"), isDirectory: isDirectory)
+        }
+
+        func relocated(_ reference: LocationReference?) -> LocationReference? {
+            guard let reference else { return nil }
+            let path = reference.volume?.root.path == "/" ? reference.url : reference.availableURL ?? reference.url
+            guard let url = movedURL(path, isDirectory: true) else { return reference }
+            return LocationReference(url)
+        }
+
+        let previous = currentHistoryLocation
+        let updated = history.map { item in
+            var item = item
+            item.location = relocated(item.location)
+            item.browseRoot = relocated(item.browseRoot)
+            return item
+        }
+        guard updated != history else { return false }
+        history = updated
+        if currentHistoryLocation != previous {
+            let selected = Set(selection.union(pendingSelection).map { path in
+                movedURL(URL(fileURLWithPath: path, isDirectory: false), isDirectory: false)?.path ?? path
+            })
+            show(currentHistoryLocation, selecting: selected)
+        }
+        return true
+    }
+
     func jump(_ position: Int) {
         guard history.indices.contains(position), position != index else { return }
         index = position
@@ -847,6 +882,7 @@ final class Pane: Identifiable {
                 let change = DirectoryChange(events: events, root: root)
                 Task { @MainActor in
                     guard let self, self.observing, self.watcherGeneration == generation else { return }
+                    if self.showsFileTree { DirectoryDisclosure.invalidate(change) }
                     DirectoryListingStore.shared.invalidate(change)
                     if events.contains(where: { $0.rootChanged }), self.resourceLibraryID == nil {
                         self.observeLocation()
@@ -911,6 +947,7 @@ final class Pane: Identifiable {
 
     func refreshContents() {
         guard observing else { return }
+        if showsFileTree, let directory { DirectoryDisclosure.invalidate(DirectoryChange(roots: [directory])) }
         var change = DirectoryChange()
         change.manual = true
         refreshSchedule.submit(change)

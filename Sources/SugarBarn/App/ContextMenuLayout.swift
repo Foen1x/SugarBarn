@@ -24,7 +24,7 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
                          "disableMapping", "mount", "openMount", "mountPath", "mountTerminal", "legacySCP"]
         case .resourceLibrary: ["editLibrary", "removeLibrary"]
         case .stack: ["locate", "copyTo", "moveTo", "relocate", "removeStack"]
-        case .tab: ["duplicateTab", "closeOthers", "closeTab"]
+        case .tab: ["copyName", "path", "rename", "duplicateTab", "closeOthers", "closeTab"]
         case .breadcrumb: ["path", "newTab", "terminal"]
         case .column: ["sort.name", "sort.type", "sort.size", "sort.modified", "sort.location", "group.none", "group.type"]
             + DetailColumn.optionalColumns.map { "column." + $0.rawValue } + ["defaultColumns", "resetColumns"]
@@ -84,7 +84,7 @@ enum ContextCommandGroup: Equatable {
             self = .open
         case "copy", "cut", "paste", "copyAcross", "moveAcross", "copyTo", "moveTo", "share":
             self = .transfer
-        case "path", "locate", "reveal", "info", "finderInfo", "inspector", "pin", "unpin", "eject", "reconnect":
+        case "copyName", "path", "locate", "reveal", "info", "finderInfo", "inspector", "pin", "unpin", "eject", "reconnect":
             self = .location
         case "trash", "removeStack", "removeLibrary", "removeOffline":
             self = .delete

@@ -219,7 +219,7 @@ func menuCommandName(_ id: String) -> String {
         "legacySCP": "旧 SCP 传输已知路径…", "connect": "连接", "disconnect": "断开连接",
         "editMapping": "编辑映射…", "disableMapping": "启用或停用映射",
         "removeLibrary": "移除资料库", "copyTo": "复制至…", "moveTo": "移动至…", "relocate": "重新定位…",
-        "removeStack": "移出暂存区", "duplicateTab": "复制标签", "closeOthers": "关闭其他标签",
+        "removeStack": "移出暂存区", "copyName": "复制名称", "duplicateTab": "复制标签", "closeOthers": "关闭其他标签",
         "closeTab": "关闭标签", "resetColumns": "恢复列宽", "sort.name": "按名称排序", "sort.type": "按类型排序",
         "sort.size": "按大小排序", "sort.modified": "按修改时间排序", "sort.location": "按所在目录排序",
         "defaultColumns": "使用默认显示列",
