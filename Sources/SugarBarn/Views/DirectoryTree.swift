@@ -70,6 +70,8 @@ struct DirectoryTreeOrder: Codable, Equatable, Sendable {
 }
 
 struct DualBrowseView<Details: View>: View {
+    @Environment(\.workspaceStyle) private var workspaceStyle
+    @Environment(\.appTheme) private var theme
     let browser: Browser
     let pane: Pane
     let root: URL
@@ -81,7 +83,7 @@ struct DualBrowseView<Details: View>: View {
         HSplitView {
             VStack(spacing: 0) {
                 sortMenu
-                Divider()
+                Divider().opacity(workspaceStyle == .fluent ? 0.4 : 1)
                 FolderTree(root: FolderTreeRoot(url: root, symbol: symbol), browser: browser, pane: pane,
                            order: pane.directoryTreeOrder, showsRoot: showsRoot)
                     .id(root.path)
@@ -125,8 +127,13 @@ struct DualBrowseView<Details: View>: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Label(pane.directoryTreeOrder.criterion.title, systemImage: "arrow.up.arrow.down")
-                .lineLimit(1)
+            Label {
+                Text(pane.directoryTreeOrder.criterion.title)
+                    .foregroundColor(theme.palette.map { Color(nsColor: $0.text) })
+            } icon: {
+                Image(systemName: "arrow.up.arrow.down")
+            }
+            .lineLimit(1)
         }
         .menuStyle(.borderlessButton)
         .font(.caption)

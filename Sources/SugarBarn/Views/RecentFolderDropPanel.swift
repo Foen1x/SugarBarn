@@ -8,6 +8,8 @@ final class RecentFolderDropArea {
 }
 
 struct RecentFolderDropPanel: View {
+    @Environment(\.workspaceStyle) private var workspaceStyle
+    @Environment(\.displayScale) private var scale
     @Environment(\.appTheme) private var theme
     let browser: Browser
 
@@ -34,8 +36,24 @@ struct RecentFolderDropPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(theme.surfaceColor)
-        .overlay(alignment: .leading) { Rectangle().fill(theme.borderColor).frame(width: 1).allowsHitTesting(false) }
+        .background {
+            if workspaceStyle == .fluent {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(theme.surfaceColor)
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 5)
+            } else {
+                theme.surfaceColor
+            }
+        }
+        .overlay(alignment: .leading) {
+            if workspaceStyle == .fluent {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(theme.borderColor, lineWidth: 1 / scale)
+                    .allowsHitTesting(false)
+            } else {
+                Rectangle().fill(theme.borderColor).frame(width: 1).allowsHitTesting(false)
+            }
+        }
+        .padding([.top, .trailing], workspaceStyle == .fluent ? 8 : 0)
     }
 
     private struct Row: View {

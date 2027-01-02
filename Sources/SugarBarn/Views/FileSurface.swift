@@ -32,6 +32,14 @@ enum FileDragSelection {
 }
 
 final class FileTable: NSTableView, FileInputSurface {
+    var styleMode = WorkspaceStyle.macOS
+
+    override func drawBackground(inClipRect clipRect: NSRect) {
+        guard styleMode == .fluent else { super.drawBackground(inClipRect: clipRect); return }
+        backgroundColor.setFill()
+        clipRect.fill()
+    }
+
     weak var actions: FileSurface.Coordinator?
     override func becomeFirstResponder() -> Bool {
         actions?.activate()
@@ -74,17 +82,40 @@ final class FileTable: NSTableView, FileInputSurface {
     }
 }
 
-final class FileTableRow: NSTableRowView {
+final class FileTableRow: NSTableRowView, SurfaceHoverTarget {
     var theme = AppTheme.standard
+    var styleMode = WorkspaceStyle.macOS
+    var hovered = false {
+        didSet { if oldValue != hovered { needsDisplay = true } }
+    }
+    // AppKit updates adjacency without invalidating a previously selected row.
+    override var isPreviousRowSelected: Bool {
+        didSet { if styleMode == .fluent && isSelected && oldValue != isPreviousRowSelected { needsDisplay = true } }
+    }
+    override var isNextRowSelected: Bool {
+        didSet { if styleMode == .fluent && isSelected && oldValue != isNextRowSelected { needsDisplay = true } }
+    }
+
     var isAlternate = false {
         didSet { if oldValue != isAlternate { needsDisplay = true } }
     }
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle {
-        theme == .standard ? super.interiorBackgroundStyle : .normal
+        styleMode == .macOS && theme == .standard ? super.interiorBackgroundStyle : .normal
     }
 
     override func drawBackground(in dirtyRect: NSRect) {
+        if styleMode == .fluent {
+            if hovered && !isSelected {
+                (theme.palette?.text ?? .labelColor).withAlphaComponent(0.07).setFill()
+                NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 4, yRadius: 4).fill()
+            } else if isAlternate && !isSelected {
+                let stripe = theme.palette?.chrome.withAlphaComponent(0.19) ?? NSColor.labelColor.withAlphaComponent(0.025)
+                stripe.setFill()
+                dirtyRect.fill()
+            }
+            return
+        }
         guard let palette = theme.palette else { super.drawBackground(in: dirtyRect); return }
         if isAlternate {
             palette.chrome.withAlphaComponent(0.36).setFill()
@@ -93,6 +124,34 @@ final class FileTableRow: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
+        if styleMode == .fluent {
+            let accent = theme.palette?.accent ?? .controlAccentColor
+            let tint = theme.palette?.selection ?? accent.withAlphaComponent(0.17)
+            tint.withAlphaComponent(tint.alphaComponent * (isEmphasized ? 1 : 0.65)).setFill()
+            // Extend joined edges beyond the clip. A partial invalidation must
+            // never round the corners of the dirty rectangle itself.
+            var rect = bounds.insetBy(dx: 5, dy: 0)
+            if isFlipped ? isPreviousRowSelected : isNextRowSelected {
+                rect.origin.y -= 4
+                rect.size.height += 4
+            }
+            if isFlipped ? isNextRowSelected : isPreviousRowSelected { rect.size.height += 4 }
+            NSGraphicsContext.saveGraphicsState()
+            dirtyRect.intersection(bounds).clip()
+            let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+            path.fill()
+            accent.setFill()
+            if !isPreviousRowSelected {
+                NSBezierPath(roundedRect: NSRect(x: rect.minX, y: bounds.midY - 7, width: 3, height: 14),
+                             xRadius: 1.5, yRadius: 1.5).fill()
+            }
+            if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+                accent.setStroke()
+                path.stroke()
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return
+        }
         guard let palette = theme.palette else { super.drawSelection(in: dirtyRect); return }
         palette.selection.withAlphaComponent(isEmphasized ? 1 : 0.65).setFill()
         dirtyRect.fill()
@@ -270,8 +329,16 @@ final class EntryNameField: NSTextField {
     }
 }
 
-class IconItem: NSCollectionViewItem {
+class IconItem: NSCollectionViewItem, SurfaceHoverTarget {
     var theme = AppTheme.standard
+    var styleMode = WorkspaceStyle.macOS {
+        didSet {
+            if oldValue != styleMode && isViewLoaded { view.layer?.cornerRadius = styleMode == .fluent ? 4 : 6 }
+        }
+    }
+    var hovered = false {
+        didSet { if oldValue != hovered { paint() } }
+    }
     var reference: String?
     var request: QLThumbnailGenerator.Request?
     var showingThumbnail = false
@@ -321,7 +388,7 @@ class IconItem: NSCollectionViewItem {
         imageView = icon
         textField = name
         view.wantsLayer = true
-        view.layer?.cornerRadius = 6
+        view.layer?.cornerRadius = styleMode == .fluent ? 4 : 6
         name.alignment = compact ? .left : .center
         name.font = .systemFont(ofSize: 12)
         name.maximumNumberOfLines = compact ? 1 : 2
@@ -374,12 +441,26 @@ class IconItem: NSCollectionViewItem {
     func paint() {
         guard isViewLoaded else { return }
         let highlight = theme.palette?.selection ?? NSColor.controlAccentColor.withAlphaComponent(0.22)
-        view.layer?.backgroundColor = isSelected ? highlight.cgColor : nil
+        let fluent = styleMode == .fluent
+        let layer = view.layer
+        if fluent && hovered && !isSelected {
+            layer?.backgroundColor = (theme.palette?.text ?? .labelColor).withAlphaComponent(0.07).cgColor
+        } else {
+            layer?.backgroundColor = isSelected ? highlight.cgColor : nil
+        }
+        if fluent && isSelected {
+            layer?.borderColor = (theme.palette?.accent ?? .controlAccentColor).cgColor
+            layer?.borderWidth = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 2 : 1
+        } else if layer?.borderColor != nil {
+            layer?.borderWidth = 0
+            layer?.borderColor = nil
+        }
         check?.state = isSelected ? .on : .off
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        hovered = false
         cloudTask?.cancel()
         cloudTask = nil
         reference = nil
@@ -411,6 +492,7 @@ final class FileGroupHeader: NSView {
 }
 
 struct FileSurface: NSViewRepresentable {
+    @Environment(\.workspaceStyle) private var workspaceStyle
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     let browser: Browser
@@ -516,6 +598,7 @@ struct FileSurface: NSViewRepresentable {
         private var editing: (entry: FileEntry, reference: FileReference)?
         private var canceledEdit = false
         private var renameClick: Task<Void, Never>?
+        private let hover = SurfaceHover()
         private var offsetObserver: NSObjectProtocol?
         private weak var scroll: NSScrollView?
         private weak var table: FileTable?
@@ -548,7 +631,7 @@ struct FileSurface: NSViewRepresentable {
             view.actions = self
             view.allowsMultipleSelection = true
             view.allowsEmptySelection = true
-            view.usesAlternatingRowBackgroundColors = true
+            view.usesAlternatingRowBackgroundColors = source.workspaceStyle == .macOS && source.theme == .standard
             view.rowHeight = 27
             view.style = .fullWidth
             view.intercellSpacing = NSSize(width: 8, height: 1)
@@ -627,6 +710,7 @@ struct FileSurface: NSViewRepresentable {
                 object: scroll.contentView, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self, !self.syncing, !self.waitingForListing, !self.rows.isEmpty, let scroll = self.scroll else { return }
+                        self.hover.clear()
                         self.source.pane.offsets[self.mode] = scroll.contentView.bounds.origin
                         if let table = self.table, self.source.folderSizesEnabled {
                             let range = table.rows(in: table.visibleRect)
@@ -639,6 +723,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         func detach() {
+            hover.stop()
             cancelRenameClick()
             if let offsetObserver { NotificationCenter.default.removeObserver(offsetObserver) }
             typeTimeout?.cancel()
@@ -662,6 +747,7 @@ struct FileSurface: NSViewRepresentable {
                 deferredSurface = nil
                 guard !waitingForListing else { return }
                 waitingForListing = true
+                hover.clear()
                 // Otherwise AppKit walks the key view loop as it hides the
                 // current first responder. Restore focus only if it is still ours.
                 if let window = scroll?.window, let view = responder, window.firstResponder === view {
@@ -710,7 +796,9 @@ struct FileSurface: NSViewRepresentable {
                 metadataCancellation = CancellationFlag()
                 metadataRequests.removeAll()
             }
-            if initial || old.theme != next.theme { applyTheme() }
+            if changed { hover.clear() }
+            if initial || old.workspaceStyle != next.workspaceStyle { configureHover() }
+            if initial || old.theme != next.theme || old.workspaceStyle != next.workspaceStyle { applyTheme() }
             if initial || columnsChanged || appliedWidths != next.columnWidths, let table {
                 applyColumns(to: table)
             }
@@ -784,12 +872,6 @@ struct FileSurface: NSViewRepresentable {
                 if let grid {
                     let set = Set(indexes.compactMap { gridPath(for: $0) })
                     if grid.selectionIndexPaths != set { grid.selectionIndexPaths = set }
-                    if old.theme != next.theme {
-                        for case let item as IconItem in grid.visibleItems() {
-                            item.theme = next.theme
-                            item.paint()
-                        }
-                    }
                 }
             }
             if let anchor { restore(anchor) }
@@ -1078,18 +1160,51 @@ struct FileSurface: NSViewRepresentable {
             table.tile()
         }
 
+        private func configureHover() {
+            guard source.workspaceStyle == .fluent else { hover.stop(); return }
+            if let table {
+                hover.track(table) { [weak table] point in
+                    guard let table else { return nil }
+                    let row = table.row(at: point)
+                    guard row >= 0 else { return nil }
+                    return table.rowView(atRow: row, makeIfNecessary: false) as? FileTableRow
+                }
+            } else if let grid {
+                hover.track(grid) { [weak grid] point in
+                    guard let grid, let path = grid.indexPathForItem(at: point) else { return nil }
+                    return grid.item(at: path) as? IconItem
+                }
+            }
+        }
+
         private func applyTheme() {
             let palette = source.theme.palette
             scroll?.backgroundColor = palette?.surface ?? .controlBackgroundColor
             table?.backgroundColor = palette?.surface ?? .controlBackgroundColor
-            table?.usesAlternatingRowBackgroundColors = palette == nil
+            table?.styleMode = source.workspaceStyle
+            table?.usesAlternatingRowBackgroundColors = palette == nil && source.workspaceStyle == .macOS
+            table?.needsDisplay = true
             table?.enumerateAvailableRowViews { row, _ in
                 if let row = row as? FileTableRow {
                     row.theme = self.source.theme
+                    row.styleMode = self.source.workspaceStyle
+                    // Selected cells otherwise retain the previous style's text contrast.
+                    if row.isSelected {
+                        for column in 0..<row.numberOfColumns {
+                            (row.view(atColumn: column) as? NSTableCellView)?.backgroundStyle = row.interiorBackgroundStyle
+                        }
+                    }
                     row.needsDisplay = true
                 }
             }
-            grid?.backgroundColors = [palette?.surface ?? .controlBackgroundColor]
+            if let grid {
+                grid.backgroundColors = [palette?.surface ?? .controlBackgroundColor]
+                for case let item as IconItem in grid.visibleItems() {
+                    item.theme = source.theme
+                    item.styleMode = source.workspaceStyle
+                    item.paint()
+                }
+            }
         }
 
         private var responder: NSView? { table ?? grid }
@@ -1513,6 +1628,7 @@ struct FileSurface: NSViewRepresentable {
             let rowView = tableView.makeView(withIdentifier: identifier, owner: nil) as? FileTableRow ?? FileTableRow()
             rowView.identifier = identifier
             rowView.theme = source.theme
+            rowView.styleMode = source.workspaceStyle
             rowView.isAlternate = row % 2 != 0
             return rowView
         }
@@ -1732,6 +1848,7 @@ struct FileSurface: NSViewRepresentable {
             guard let row = row(for: indexPath) else { return item }
             let entry = rows[row]
             item.theme = source.theme
+            item.styleMode = source.workspaceStyle
             item.setIconSize(source.iconSide)
             item.reference = entry.id
             item.name.stringValue = entry.displayName(showExtensions: source.extensions)

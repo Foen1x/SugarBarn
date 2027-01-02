@@ -19,6 +19,7 @@ struct FolderTreeTable: NSViewRepresentable {
     let icons: FileIconTheme
     let iconRevision: Int
     @Environment(\.appTheme) private var theme
+    @Environment(\.workspaceStyle) private var workspaceStyle
     @Environment(\.colorScheme) private var colorScheme
 
     func makeNSView(context: Context) -> NSView {
@@ -42,6 +43,7 @@ struct FolderTreeTable: NSViewRepresentable {
         private var source: FolderTreeTable?
         private var theme = AppTheme.standard
         private var light = true
+        private let hover = SurfaceHover()
 
         init() {
             super.init(frame: .zero)
@@ -74,14 +76,27 @@ struct FolderTreeTable: NSViewRepresentable {
             let focused = window?.firstResponder === self && old?.selectedPath == next.selectedPath
                 ? item(selectedRow)?.id : nil
             source = next
+            if old?.workspaceStyle != next.workspaceStyle {
+                if next.workspaceStyle == .fluent {
+                    hover.track(self) { [weak self] point in
+                        guard let self else { return nil }
+                        let index = self.row(at: point)
+                        guard index >= 0 else { return nil }
+                        return self.view(atColumn: 0, row: index, makeIfNecessary: false) as? Cell
+                    }
+                } else {
+                    hover.stop()
+                }
+            }
             let restyle = old?.showsRoot != next.showsRoot || old?.hidden != next.hidden ||
                 old?.icons != next.icons || old?.iconRevision != next.iconRevision ||
-                self.theme != theme || self.light != light
+                self.theme != theme || self.light != light || old?.workspaceStyle != next.workspaceStyle
             let reload = restyle || old?.tree !== next.tree || old?.revision != next.revision ||
                 old?.rows.count != next.rows.count || old?.rows.first?.kind != next.rows.first?.kind
             self.theme = theme
             self.light = light
             if reload {
+                hover.clear()
                 if let old, old.tree === next.tree, numberOfRows == old.rows.count,
                    abs(old.rows.count - next.rows.count) <= 512 {
                     updateVisibleCells(from: old, to: next, restyle: restyle)
@@ -296,7 +311,11 @@ struct FolderTreeTable: NSViewRepresentable {
         }
     }
 
-    final class Cell: NSTableCellView {
+    final class Cell: NSTableCellView, SurfaceHoverTarget {
+        private var marker: NSColor?
+        var hovered = false {
+            didSet { if oldValue != hovered { needsDisplay = true } }
+        }
         private let arrow = FileDisclosureButton()
         private let disclosure = DirectoryDisclosure()
         private var request: DirectoryDisclosure.Request?
@@ -374,6 +393,7 @@ struct FolderTreeTable: NSViewRepresentable {
             request = parent ? nil : DirectoryDisclosure.Request(url: url, showHidden: source.hidden, foldersOnly: true, watchRoot: root)
             disclosure.observe(window == nil ? nil : request)
             highlight = NSColor(theme.selectionColor())
+            marker = source.workspaceStyle == .fluent ? (theme.palette?.accent ?? .controlAccentColor) : nil
             setCurrent(!parent && source.selectedPath == url.path)
             needsDisplay = true
             needsLayout = true
@@ -387,6 +407,7 @@ struct FolderTreeTable: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if window == nil { hovered = false }
             disclosure.observe(window == nil ? nil : request)
         }
 
@@ -411,11 +432,21 @@ struct FolderTreeTable: NSViewRepresentable {
         }
 
         override func draw(_ dirtyRect: NSRect) {
+            if let marker, current || hovered {
+                let color = current ? highlight : NSColor.labelColor.withAlphaComponent(0.065)
+                color.setFill()
+                NSBezierPath(roundedRect: bounds.insetBy(dx: 3, dy: 1), xRadius: 4, yRadius: 4).fill()
+                if current {
+                    marker.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: 3, y: bounds.midY - 7, width: 3, height: 14),
+                                 xRadius: 1.5, yRadius: 1.5).fill()
+                }
+            }
             if focused {
                 NSColor.keyboardFocusIndicatorColor.setStroke()
                 NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 4, yRadius: 4).stroke()
             }
-            if current {
+            if current && marker == nil {
                 highlight.setFill()
                 NSBezierPath(roundedRect: NSRect(x: indent + 18, y: 2, width: max(0, bounds.width - indent - 24),
                                                height: bounds.height - 4), xRadius: 4, yRadius: 4).fill()

@@ -4,6 +4,8 @@ SugarBarn 是一款原生 macOS 文件管理器。它支持标签页、双窗格
 
 SugarBarn is a native macOS file manager with tabs, dual panes, and list, icon, and column views. Use Quick Access, recursive search, and Quick Look to find files, then collect files from several folders in the drop stack for batch transfers. SugarBarn also includes local clipboard history, batch renaming, directory comparison and sync, an integrated terminal, and SSH/SFTP browsing and transfers.
 
+![SugarBarn 界面截图](docs/ScreenShot01.png)
+
 ## 快速开始 / Quick start
 
 需要 macOS 14 或更高版本，以及带 Swift 5.10 或更高版本的 Xcode 工具链。首次构建会下载 SwiftPM 依赖。

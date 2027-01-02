@@ -8,6 +8,9 @@ final class CommandLayoutTests: XCTestCase {
         let defaults = ToolbarLayout.productDefault.items
         XCTAssertEqual(defaults.compactMap(\.key).prefix(2), ["windowLayout", "listLayout"])
         XCTAssertEqual(Set(defaults.map(\.id)).count, defaults.count)
+        XCTAssertEqual(ToolbarLayoutGroup.window.title, "布局")
+        XCTAssertEqual(ToolbarLayoutGroup.list.title, "文件")
+        XCTAssertEqual(toolbarButtonTitle("compactList", commandTitle: "列表（列表布局）"), "列表")
         XCTAssertEqual(ToolbarLayoutGroup.window.keys, ["dualBrowse", "list", "directoryTree", "columns"])
         XCTAssertEqual(ToolbarLayoutGroup.list.keys, ["detailLayout", "compactList", "icons", "thumbnails", "slideshow"])
         let original = ToolbarLayout(style: .labeled, items: [

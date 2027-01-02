@@ -6,6 +6,17 @@ struct DisplayPreferences: View {
 
     var body: some View {
         Form {
+            Section {
+                Picker("风格", selection: Binding(
+                    get: { library.settings.selectedWorkspaceStyle },
+                    set: { library.settings.workspaceStyle = $0 }
+                )) {
+                    ForEach(WorkspaceStyle.allCases, id: \.self) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
             Section("界面皮肤") {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 8) {
                     ForEach(AppTheme.allCases) { option in
@@ -49,6 +60,17 @@ struct DisplayPreferences: View {
             }
             Section("侧栏图标") {
                 SidebarIconPreferences()
+            }
+            Section {
+                Picker("页签下划线", selection: Binding(
+                    get: { library.settings.selectedTabBarUnderline },
+                    set: { library.settings.tabBarUnderline = $0 }
+                )) {
+                    ForEach(TabBarUnderline.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
             }
         }
         .formStyle(.grouped)

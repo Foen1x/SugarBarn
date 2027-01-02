@@ -70,6 +70,9 @@ struct WorkspaceTabLayout {
 struct WorkspaceTabBar: View {
     let browser: Browser
     @Environment(\.appTheme) private var theme
+    @Environment(\.workspaceStyle) private var style
+    @Environment(\.displayScale) private var scale
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var width: CGFloat = 0
 
     private let tabLeading: CGFloat = 8
@@ -105,15 +108,29 @@ struct WorkspaceTabBar: View {
                 }
             }
             .padding(.trailing, WorkspaceTabLayout.edgePadding)
+            .overlay(alignment: .bottom) { underline(isLastRow: layout.rows.count <= 1) }
 
             ForEach(layout.rows.indices.dropFirst(), id: \.self) { index in
                 tabRow(tabs[layout.rows[index]], activeID: activeID)
                     .padding(.horizontal, WorkspaceTabLayout.edgePadding)
+                    .overlay(alignment: .bottom) { underline(isLastRow: index == layout.rows.count - 1) }
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity)
-        .background(theme.chromeBackground)
+        .background(style == .fluent ? AnyShapeStyle(theme.windowColor) : theme.chromeBackground)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    @ViewBuilder
+    private func underline(isLastRow: Bool) -> some View {
+        let mode = browser.settings.selectedTabBarUnderline
+        if mode == .everyRow || (mode == .lastRow && isLastRow) {
+            Rectangle()
+                .fill(Color.primary.opacity(contrast == .increased ? 0.55 : 0.17))
+                .frame(height: 1 / scale)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private func labelWidth(_ tab: BrowserTab) -> CGFloat {
@@ -171,8 +188,7 @@ struct WorkspaceTabBar: View {
     }
 
     private func tabItem(_ tab: BrowserTab, selected: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 5)
-        return HStack(spacing: WorkspaceTabLayout.spacing) {
+        HStack(spacing: WorkspaceTabLayout.spacing) {
             TabDropTarget(browser: browser, tab: tab, sleeping: tab.isSleeping, selected: selected)
                 .frame(width: labelWidth(tab), height: 20)
             Button("关闭 \(tab.label)", systemImage: "xmark") { browser.closeTab(tab) }
@@ -181,9 +197,33 @@ struct WorkspaceTabBar: View {
                 .help("关闭标签")
         }
         .padding(.vertical, 2).padding(.leading, tabLeading).padding(.trailing, tabTrailing)
-        .background(selected ? theme.selectionColor(fallbackOpacity: 0.25) : theme.controlColor.opacity(0.6), in: shape)
-        .overlay { shape.strokeBorder(selected ? theme.accentColor : .clear).allowsHitTesting(false) }
+        .modifier(TabAppearance(selected: selected))
         .modifier(KeyboardContextMenu { browser.configuredMenu(.tab, defaults: browser.tabCommands(tab)) })
+    }
+
+    private struct TabAppearance: ViewModifier {
+        @Environment(\.workspaceStyle) private var style
+        @Environment(\.appTheme) private var theme
+        @State private var hovered = false
+        let selected: Bool
+
+        func body(content: Content) -> some View {
+            let shape = RoundedRectangle(cornerRadius: 5)
+            content
+                .background {
+                    if style == .fluent {
+                        FluentModeBackground(selected: selected, hovered: hovered, markerWidth: 32)
+                    } else {
+                        shape.fill(selected ? theme.selectionColor(fallbackOpacity: 0.25) : theme.controlColor.opacity(0.6))
+                    }
+                }
+                .overlay {
+                    if style == .macOS && selected {
+                        shape.strokeBorder(theme.accentColor).allowsHitTesting(false)
+                    }
+                }
+                .onHover { if style == .fluent { hovered = $0 } }
+        }
     }
 
     private struct TabCloseStyle: ButtonStyle {

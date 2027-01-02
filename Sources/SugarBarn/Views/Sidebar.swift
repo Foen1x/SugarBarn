@@ -40,7 +40,6 @@ private struct FinderFavoriteRow: View {
     let onRename: (String) -> Void
     let onRemove: () -> Void
     let onMove: (String, Bool) -> Void
-    @Environment(\.appTheme) private var theme
     @State private var editing = false
     @State private var name = ""
 
@@ -64,7 +63,7 @@ private struct FinderFavoriteRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8).padding(.vertical, 5)
         .contentShape(Rectangle())
-        .background(selected ? theme.selectionColor() : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+        .modifier(NavigationRowStyle(selected: selected))
         .onTapGesture {
             if selected && !editing {
                 name = favorite.name
@@ -102,6 +101,7 @@ private struct FinderFavoriteRow: View {
 }
 
 struct Sidebar: View {
+    @Environment(\.workspaceStyle) private var workspaceStyle
     let browser: Browser
     @State private var selectedFinderFavoritePath: String?
     @FocusState private var navigationFocused: Bool
@@ -122,7 +122,7 @@ struct Sidebar: View {
         .focusable().focused($navigationFocused)
         .focusEffectDisabled(navigationFocused)
         .focusSection()
-        .background(theme.sidebarBackground)
+        .background(workspaceStyle == .fluent ? AnyShapeStyle(theme.windowColor) : theme.sidebarBackground)
         .accessibilityLabel("文件导航")
         .onChange(of: browser.sidebarFocus) { _, _ in navigationFocused = true }
     }
@@ -473,7 +473,7 @@ struct Sidebar: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8).padding(.vertical, 5)
             .contentShape(Rectangle())
-            .background(selected ? theme.selectionColor() : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .modifier(NavigationRowStyle(selected: selected))
         }
         .buttonStyle(AppButtonStyle.plain)
         .focusable()

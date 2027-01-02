@@ -54,7 +54,6 @@ extension Pane {
 }
 
 private struct AncestorColumn: View {
-    @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     let browser: Browser
     let pane: Pane
@@ -110,7 +109,7 @@ private struct AncestorColumn: View {
                                 }
                                 .padding(.horizontal, 6).frame(height: 24)
                                 .contentShape(Rectangle())
-                                .background(selected ? theme.selectionColor() : .clear, in: RoundedRectangle(cornerRadius: 4))
+                                .modifier(NavigationRowStyle(selected: selected, radius: 4))
                                 .onDrag { NSItemProvider(object: file.url as NSURL) }
                             }
                             .buttonStyle(AppButtonStyle.plain).help(file.url.path)

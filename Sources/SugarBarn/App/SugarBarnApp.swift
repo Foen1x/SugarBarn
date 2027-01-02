@@ -16,13 +16,18 @@ struct SugarBarnApp: App {
         Window("SugarBarn", id: Self.browserWindowID) {
             Workspace()
                 .appTheme(library.settings.selectedTheme)
+                .environment(\.workspaceStyle, library.settings.selectedWorkspaceStyle)
         }
             // FileBrowserRequests selects the browser window for system open requests.
             .handlesExternalEvents(matching: [])
             .windowStyle(.hiddenTitleBar)
             .defaultSize(width: 1140, height: 720)
             .commands { BrowserMenus() }
-        Settings { PreferencesView().appTheme(library.settings.selectedTheme) }
+        Settings {
+            PreferencesView()
+                .appTheme(library.settings.selectedTheme)
+                .environment(\.workspaceStyle, library.settings.selectedWorkspaceStyle)
+        }
     }
 }
 

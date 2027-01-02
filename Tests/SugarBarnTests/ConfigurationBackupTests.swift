@@ -68,6 +68,8 @@ final class ConfigurationBackupTests: XCTestCase {
         original.general.tabBarRows = 3
         original.general.showsDualBrowseRoot = true
         original.general.theme = .night
+        original.general.workspaceStyle = .fluent
+        original.general.tabBarUnderline = .everyRow
         original.general.detailColumns = [.created, .tags]
         original.general.fileSort = .modified
         original.general.fileSortAscending = false
@@ -106,6 +108,8 @@ final class ConfigurationBackupTests: XCTestCase {
         XCTAssertEqual(restored.general.shortcuts, original.general.shortcuts)
         XCTAssertEqual(restored.general.sidebarItemIcons, original.general.sidebarItemIcons)
         XCTAssertEqual(restored.general.theme, .night)
+        XCTAssertEqual(restored.general.selectedWorkspaceStyle, .fluent)
+        XCTAssertEqual(restored.general.selectedTabBarUnderline, .everyRow)
         XCTAssertEqual(restored.pins, original.pins)
         XCTAssertEqual(restored.favorites, original.favorites)
         XCTAssertEqual(restored.smartFolders, original.smartFolders)
@@ -127,10 +131,22 @@ final class ConfigurationBackupTests: XCTestCase {
         XCTAssertTrue(restored.launchAtLogin)
     }
 
+    func testImportLegacyTabUnderlineSwitchOverNewMode() throws {
+        var current = ConfigurationBackup()
+        current.general.tabBarUnderline = .everyRow
+        for enabled in [false, true] {
+            let imported = try decode("[general]\ntab_bar_underline = \(enabled)", over: current)
+            XCTAssertEqual(imported.configuration.general.selectedTabBarUnderline, enabled ? .lastRow : .none)
+            XCTAssertTrue(imported.notices.isEmpty)
+        }
+    }
+
     func testOldFilePreservesCurrentValuesAndReportsUnknownFields() throws {
         var current = ConfigurationBackup()
         current.general.hidden = true
         current.general.theme = .night
+        current.general.workspaceStyle = .fluent
+        current.general.tabBarUnderline = .lastRow
         current.general.showsDualBrowseRoot = true
         current.general.recordsClipboardHistory = false
         current.general.setSidebarIcon("folder", for: SidebarIconItem.quickAccessID("standard.house"), theme: .catppuccin)
@@ -148,6 +164,8 @@ final class ConfigurationBackupTests: XCTestCase {
         """, over: current)
         XCTAssertFalse(imported.configuration.general.hidden)
         XCTAssertEqual(imported.configuration.general.theme, .night)
+        XCTAssertEqual(imported.configuration.general.selectedWorkspaceStyle, .fluent)
+        XCTAssertEqual(imported.configuration.general.selectedTabBarUnderline, .lastRow)
         XCTAssertEqual(imported.configuration.general.showsDualBrowseRoot, true)
         XCTAssertFalse(imported.configuration.general.clipboardHistoryEnabled)
         XCTAssertEqual(imported.configuration.general.sidebarItemIcons, current.general.sidebarItemIcons)

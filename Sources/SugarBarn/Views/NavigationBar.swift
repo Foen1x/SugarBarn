@@ -44,8 +44,7 @@ struct NavigationBar: View {
             }
             .buttonStyle(AddressActionButtonStyle())
             .padding(.leading, 7).padding(.trailing, 3).frame(height: 29)
-            .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderColor).allowsHitTesting(false) }
+            .modifier(WorkspaceFieldStyle(focused: editingPath))
             .overlay { AddressHoverRegion { hoveringAddress = $0 } }
             searchBox
         }
@@ -150,8 +149,7 @@ struct NavigationBar: View {
         }
         .padding(.leading, searchExpanded ? 7 : 0)
         .frame(width: searchExpanded ? 235 : 29, height: 29, alignment: .trailing)
-        .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 6))
-        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderColor).allowsHitTesting(false) }
+        .modifier(WorkspaceFieldStyle(focused: fieldFocus == .search))
         .contentShape(Rectangle())
         .onHover { hoveringSearch = $0 }
         .disabled(pane.directory == nil && !pane.filtersCurrentItemsOnly)
@@ -214,6 +212,8 @@ struct NavigationBar: View {
 }
 
 private struct Breadcrumb: View {
+    @Environment(\.workspaceStyle) private var workspaceStyle
+    @State private var hovered = false
     let browser: Browser
     let url: URL
     let root: Bool
@@ -221,6 +221,13 @@ private struct Breadcrumb: View {
     var body: some View {
         Button(root ? "/" : url.lastPathComponent) { browser.go(url) }
             .buttonStyle(AppButtonStyle.plain).help(url.path)
+            .background {
+                if workspaceStyle == .fluent && hovered {
+                    RoundedRectangle(cornerRadius: 4).fill(.primary.opacity(0.08))
+                        .padding(-3).allowsHitTesting(false)
+                }
+            }
+            .onHover { if workspaceStyle == .fluent { hovered = $0 } }
             .modifier(KeyboardContextMenu { browser.configuredMenu(.breadcrumb, defaults: browser.breadcrumbMenu(url)) })
     }
 }
@@ -480,6 +487,7 @@ struct CommandBar: View {
 }
 
 private struct ToolbarControls: View {
+    @Environment(\.workspaceStyle) private var workspaceStyle
     let browser: Browser
     let layout: ToolbarLayout
     let fitted: (visible: [ToolbarItem], overflow: [ToolbarItem], compressed: Bool)
@@ -504,7 +512,7 @@ private struct ToolbarControls: View {
                         }
                     }
                 case .separator:
-                    Divider().opacity(0.5).frame(height: 24)
+                    Divider().opacity(workspaceStyle == .fluent ? 0.32 : 0.5).frame(height: workspaceStyle == .fluent ? 20 : 24)
                         .frame(width: layout.width(of: item, compressed: fitted.compressed))
                 case .flexibleSpace:
                     Spacer(minLength: layout.width(of: item, compressed: fitted.compressed))
@@ -602,6 +610,8 @@ private struct ToolbarActionButton: View {
 }
 
 struct ToolbarLayoutButtons: View {
+    @Environment(\.workspaceStyle) private var workspaceStyle
+    @Environment(\.appTheme) private var theme
     let group: ToolbarLayoutGroup
     let style: ToolbarLayout.Style
     let commands: [String: FileCommand]
@@ -628,6 +638,13 @@ struct ToolbarLayoutButtons: View {
             }
         }
         .frame(width: group.width(style: style))
+        .background {
+            if workspaceStyle == .fluent {
+                RoundedRectangle(cornerRadius: 6).fill(theme.surfaceColor.opacity(0.5))
+                    .padding(.leading, ToolbarLayoutGroup.labelWidth + ToolbarLayoutGroup.spacing)
+                    .allowsHitTesting(false)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(group.name)
     }
@@ -685,6 +702,7 @@ struct ToolbarButtonLabel: View {
 }
 
 private struct ToolbarHover: ViewModifier {
+    @Environment(\.workspaceStyle) private var workspaceStyle
     @Environment(\.appTheme) private var theme
     @State private var hovered = false
     var selected = false
@@ -692,11 +710,15 @@ private struct ToolbarHover: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(selected ? theme.selectionColor() : hovered ? theme.buttonColor.opacity(0.08) : .clear)
+                if workspaceStyle == .fluent {
+                    FluentModeBackground(selected: selected, hovered: hovered, markerWidth: 20)
+                } else {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(selected ? theme.selectionColor() : hovered ? theme.buttonColor.opacity(0.08) : .clear)
+                }
             }
             .overlay {
-                if hovered {
+                if workspaceStyle == .macOS && hovered {
                     RoundedRectangle(cornerRadius: 6)
                         .strokeBorder(theme.borderColor)
                         .allowsHitTesting(false)

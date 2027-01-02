@@ -40,6 +40,7 @@ struct Workspace: View {
 }
 
 private struct WorkspaceLayout: View {
+    @Environment(\.workspaceStyle) private var style
     let browser: Browser
     @Environment(\.appTheme) private var theme
     private var sideModules: [WorkspaceModule] { browser.visibleWorkspaceModules(in: .right) }
@@ -63,7 +64,7 @@ private struct WorkspaceLayout: View {
     var body: some View {
         VStack(spacing: 0) {
             WorkspaceTabBar(browser: browser)
-            Divider()
+            Divider().opacity(style == .fluent ? 0 : 1)
             workspaceContent
         }
         .frame(minWidth: contentMinimumWidth + 175, minHeight: windowMinimumHeight)
@@ -81,7 +82,7 @@ private struct WorkspaceLayout: View {
                     CommandBar(browser: browser)
                 }
                 .background(theme.palette == nil ? Color.clear : theme.windowColor)
-                Divider()
+                Divider().opacity(style == .fluent ? 0 : 1)
                 VSplitView {
                     if sideModules.isEmpty {
                         fileArea
@@ -108,6 +109,9 @@ private struct WorkspaceLayout: View {
                         }.frame(minHeight: 130, idealHeight: 180)
                     }
                 }
+                .overlay {
+                    if style == .fluent { WorkspaceBorder() }
+                }
                 .overlay(alignment: .topTrailing) {
                     if browser.showsRecentFolderDrop {
                         GeometryReader { geometry in
@@ -124,7 +128,7 @@ private struct WorkspaceLayout: View {
                             .overlay(alignment: .top) { Rectangle().fill(theme.accentColor).frame(height: 1).allowsHitTesting(false) }
                     }
                 }
-                Divider()
+                Divider().opacity(style == .fluent ? 0 : 1)
                 WorkspaceStatusBar(browser: browser)
             }
             .frame(minWidth: contentMinimumWidth, maxWidth: .infinity, maxHeight: .infinity)
@@ -146,6 +150,7 @@ private struct WorkspaceLayout: View {
 }
 
 private struct WorkspaceStatusBar: View {
+    @Environment(\.workspaceStyle) private var style
     let browser: Browser
     @Environment(\.appTheme) private var theme
 
@@ -186,7 +191,7 @@ private struct WorkspaceStatusBar: View {
                     .filter { !$0.isEmpty }.joined(separator: "  "))
         }
         .font(.caption).buttonStyle(AppButtonStyle.borderless).padding(.horizontal, 9).frame(height: 30)
-        .background(theme.chromeBackground)
+        .background(style == .fluent ? AnyShapeStyle(theme.windowColor) : theme.chromeBackground)
     }
 }
 
@@ -264,6 +269,7 @@ extension Pane {
 }
 
 private struct PaneContainer: View {
+    @Environment(\.workspaceStyle) private var style
     let browser: Browser
     let pane: Pane
     let position: String
@@ -279,8 +285,13 @@ private struct PaneContainer: View {
         VStack(spacing: 0) {
             if browser.tab.split {
                 HStack(spacing: 7) {
-                    Circle().fill(active ? theme.detailColor : .secondary.opacity(0.3)).frame(width: 6, height: 6)
-                    Text(pane.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    if style == .fluent {
+                        Capsule().fill(active ? theme.accentColor : .clear).frame(width: 3, height: 14)
+                    } else {
+                        Circle().fill(active ? theme.detailColor : .secondary.opacity(0.3)).frame(width: 6, height: 6)
+                    }
+                    Text(pane.title).font(.system(size: 12, weight: style == .fluent && !active ? .regular : .semibold))
+                        .lineLimit(1)
                     Text(pane.remoteLocation?.path.absolute ?? pane.directory?.path ?? pane.location?.url.path ?? "").font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
@@ -305,7 +316,7 @@ private struct PaneContainer: View {
         .frame(minWidth: Self.minimumWidth(for: pane), maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.surfaceColor)
         .overlay {
-            if active && browser.tab.split {
+            if style == .macOS && active && browser.tab.split {
                 Rectangle().strokeBorder(theme.accentColor.opacity(0.75), lineWidth: 1).allowsHitTesting(false)
             }
         }

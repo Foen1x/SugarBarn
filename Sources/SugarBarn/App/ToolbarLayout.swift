@@ -22,7 +22,7 @@ struct ToolbarItem: Codable, Identifiable, Equatable {
 enum ToolbarLayoutGroup: String, CaseIterable {
     case window = "windowLayout", list = "listLayout"
 
-    var title: String { self == .window ? "布局" : "列表" }
+    var title: String { self == .window ? "布局" : "文件" }
     var name: String { self == .window ? "窗口布局" : "列表布局" }
     var keys: [String] {
         switch self {

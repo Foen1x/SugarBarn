@@ -90,7 +90,7 @@ struct Preferences: Codable {
         case startup, startupFolder, newTabLocation, newTabFolder, tabCacheLifetime, tabBarRows, collapsesSearchField
         case recordsClipboardHistory, showsRecentFoldersDuringDrag, quickAccessOrder, hiddenQuickAccess
         case shortcuts, keys, terminalShortcut, actionSearchShortcut, externalDiffTool, hidden, extensions, checkboxes
-        case appIcon, theme, fileIconTheme, detailColumns, cachesFolderSizes, hiddenSidebarSections, sidebarSectionOrder
+        case workspaceStyle, tabBarUnderline, appIcon, theme, fileIconTheme, detailColumns, cachesFolderSizes, hiddenSidebarSections, sidebarSectionOrder
         case sidebarItemIcons, showsDualBrowseRoot, fileSort, fileSortAscending, fileSortColumn
     }
 
@@ -114,6 +114,8 @@ struct Preferences: Codable {
     var hidden = false
     var extensions = true
     var checkboxes = false
+    var workspaceStyle: WorkspaceStyle?
+    var tabBarUnderline: TabBarUnderline?
     var appIcon: AppIcon?
     var theme: AppTheme?
     var fileIconTheme: FileIconTheme? = .vscodeIcons
@@ -132,6 +134,8 @@ struct Preferences: Codable {
             .filter { $0 != .home && seen.insert($0).inserted }
     }
 
+    var selectedWorkspaceStyle: WorkspaceStyle { workspaceStyle ?? .macOS }
+    var selectedTabBarUnderline: TabBarUnderline { tabBarUnderline ?? .none }
     var selectedAppIcon: AppIcon { appIcon ?? .sugarBarn }
     var selectedTheme: AppTheme { theme ?? .standard }
     var selectedFileIconTheme: FileIconTheme { fileIconTheme ?? .vscodeIcons }
