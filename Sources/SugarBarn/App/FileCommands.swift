@@ -12,7 +12,7 @@ struct FileCommand {
     var destructive = false
     var detail: String?
     var selected = false
-    let perform: () -> Void
+    var perform: () -> Void
 
     var enabled: Bool { reason == nil }
     var menuImage: NSImage {
@@ -142,7 +142,7 @@ struct KeyboardContextMenu: ViewModifier {
                 let popup = menu()
                 if let contextual {
                     let id = String(contextual.key.dropFirst("context.".count))
-                    return perform(id, in: popup) ? .handled : .ignored
+                    return Self.perform(id, in: popup) ? .handled : .ignored
                 }
                 guard !popup.items.isEmpty else { return .ignored }
                 popup.popUpContextMenu(at: NSPoint(x: 4, y: anchor.bounds.maxY), in: anchor)
@@ -150,7 +150,7 @@ struct KeyboardContextMenu: ViewModifier {
             }
     }
 
-    private func perform(_ id: String, in menu: NSMenu) -> Bool {
+    static func perform(_ id: String, in menu: NSMenu) -> Bool {
         for item in menu.items {
             if let command = item as? ActionMenuItem, command.commandKey == id { return command.performShortcut() }
             if let submenu = item.submenu, perform(id, in: submenu) { return true }
@@ -298,7 +298,7 @@ extension Browser {
         return "\(listed)\(blocked.count > 4 ? "等 \(blocked.count) 项" : "") 的来源只读或无写入权限"
     }
 
-    func renameCommand(_ entries: [FileEntry], pane: Pane, inline: Bool = true) -> FileCommand {
+    func renameCommand(_ entries: [FileEntry], pane: Pane, inline: Bool = true, reference: FileReference? = nil) -> FileCommand {
         FileCommand(title: entries.count > 1 ? "批量重命名…" : "重命名",
                     icon: "pencil", hint: settings.keys.renameHint, key: "rename",
                     reason: entries.isEmpty ? "请选择项目" : writeIssue(entries)) { [weak self] in
@@ -307,7 +307,7 @@ extension Browser {
                 return
             }
             guard let self, let entry = entries.first, self.check([entry]) else { return }
-            let reference = FileReference(entry.url)
+            let reference = reference ?? FileReference(entry.url)
             if !inline || pane.showsSource {
                 self.renameResult(entry, reference: reference, in: pane)
                 return

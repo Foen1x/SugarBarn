@@ -1,4 +1,5 @@
 import AppKit
+import FileCore
 import SwiftUI
 import XCTest
 @testable import SugarBarn
@@ -58,7 +59,12 @@ final class WorkspaceTabLayoutTests: XCTestCase {
         browser.library.settings.tabBarRows = 3
         defer { browser.library.settings.tabBarRows = previousRows }
 
-        browser.tabs = (0..<12).map { _ in BrowserTab(initial: .init(location: nil), hidden: false, observing: false) }
+        let longNames = [String(repeating: "项目文件夹", count: 8), String(repeating: "W", count: 40)]
+        browser.tabs = longNames.map { name in
+            let url = URL(fileURLWithPath: "/" + name, isDirectory: true)
+            return BrowserTab(initial: .init(location: LocationReference(url)), hidden: false, observing: false)
+        }
+        browser.tabs += (0..<10).map { _ in BrowserTab(initial: .init(location: nil), hidden: false, observing: false) }
         browser.activeID = try XCTUnwrap(browser.tabs.last?.id)
         let host = NSHostingView(rootView: VStack(spacing: 0) {
             WorkspaceTabBar(browser: browser)
@@ -75,14 +81,15 @@ final class WorkspaceTabLayoutTests: XCTestCase {
             return view.subviews.flatMap(tabControls)
         }
 
-        func checkLayout(width: CGFloat, rows: Int) async throws {
+        func checkLayout(width: CGFloat, rows: Int, expectedTitle: String? = nil) async throws {
             window.setContentSize(NSSize(width: width, height: 200))
             let deadline = ContinuousClock.now + .seconds(3)
             while ContinuousClock.now < deadline {
                 host.layoutSubtreeIfNeeded()
                 let controls = tabControls(in: host)
                 let rowCenters = Set(controls.map { $0.convert($0.bounds, to: host).midY.rounded() })
-                if host.bounds.width == width, rowCenters.count == rows, controls.contains(where: \.selected) { return }
+                if host.bounds.width == width, rowCenters.count == rows, controls.contains(where: \.selected),
+                   expectedTitle == nil || controls.contains(where: { $0.title == expectedTitle }) { return }
                 try await Task.sleep(for: .milliseconds(20))
             }
             XCTFail("Expected \(rows) visible tab rows at width \(width), got a host width of \(host.bounds.width)")
@@ -90,6 +97,19 @@ final class WorkspaceTabLayoutTests: XCTestCase {
 
         try await checkLayout(width: 630, rows: 3)
         try await checkLayout(width: 1700, rows: 1)
+        let controls = tabControls(in: host)
+        for name in longNames {
+            let control = try XCTUnwrap(controls.first { $0.title == name })
+            XCTAssertEqual(control.bounds.width, 150)
+            XCTAssertEqual(control.bounds.height, 20)
+            XCTAssertEqual(control.lineBreakMode, .byTruncatingTail)
+        }
+        let renamed = String(repeating: "新名称", count: 10)
+        browser.tabs[0].left.navigate(LocationReference(URL(fileURLWithPath: "/" + renamed, isDirectory: true)))
+        try await checkLayout(width: 1700, rows: 1, expectedTitle: renamed)
+        let updated = try XCTUnwrap(tabControls(in: host).first { $0.tab === browser.tabs[0] })
+        XCTAssertEqual(updated.title, renamed)
+        XCTAssertEqual(updated.bounds.width, 150)
         try await checkLayout(width: 630, rows: 3)
     }
 }

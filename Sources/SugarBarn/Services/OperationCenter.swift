@@ -672,8 +672,9 @@ final class OperationCenter {
                     let restored = try await FileWorker.run { try FileOperations.restore(record, alternate: alternate) }
                     if record.identity.directory { Library.shared.followMovedQuickAccessFolders([(current, restored)]) }
                     touched.formUnion([current.deletingLastPathComponent(), restored.deletingLastPathComponent()])
-                    DirectoryChanges.shared.submit(DirectoryChange(paths: [current, restored],
-                                                                  renames: [current: restored]))
+                    var change = DirectoryChange()
+                    change.recordRename(from: current, to: restored, identity: record.identity)
+                    DirectoryChanges.shared.submit(change)
                 } catch is CancellationError {
                     remaining.append(record)
                 } catch {

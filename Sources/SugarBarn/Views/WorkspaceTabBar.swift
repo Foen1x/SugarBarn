@@ -117,7 +117,9 @@ struct WorkspaceTabBar: View {
     }
 
     private func labelWidth(_ tab: BrowserTab) -> CGFloat {
-        min(150, max(58, CGFloat(tab.label.count) * 9 + 24))
+        // Measure with the selected font so switching tabs doesn't change the layout.
+        let textWidth = (tab.label as NSString).size(withAttributes: [.font: TabDropTarget.selectedFont]).width
+        return min(150, max(58, ceil(textWidth) + 24))
     }
 
     private func tabRow(_ tabs: ArraySlice<BrowserTab>, activeID: UUID) -> some View {

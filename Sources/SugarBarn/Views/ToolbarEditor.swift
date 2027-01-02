@@ -109,7 +109,7 @@ struct ToolbarEditor: View {
                 case .flexibleSpace: Spacer(minLength: draft.width(of: item, compressed: state.compressed))
                 case .command:
                     if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
-                        ToolbarLayoutButtons(group: group, style: draft.style, commands: commands, preview: true)
+                        ToolbarLayoutButtons(group: group, style: draft.style, commands: commands, browser: nil)
                     } else {
                         let command = item.key.flatMap { commands[$0] }
                         let title = command?.title ?? label(item)

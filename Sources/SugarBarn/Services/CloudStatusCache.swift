@@ -55,6 +55,10 @@ final class CloudStatusCache {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled else { continuation.resume(returning: .unavailable); return }
+                if tracked[requestKey] == nil {
+                    if CloudLocations.contains(entry.url) { pendingCloud.append(requestKey) }
+                    else { pendingLocal.append(requestKey) }
+                }
                 tracked[requestKey, default: Request()].observers[observer] = continuation
                 start()
             }
@@ -86,17 +90,24 @@ final class CloudStatusCache {
     }
 
     private var tracked: [Key: Request] = [:]
+    // Classify each new request once. Rechecking all pending paths for every
+    // completion was quadratic on large grids, entirely on the main actor.
+    private var pendingCloud: [Key] = []
+    private var pendingLocal: [Key] = []
 
     private func cancel(_ key: Key, observer: UUID) {
         tracked[key]?.observers.removeValue(forKey: observer)?.resume(returning: .unavailable)
-        if let request = tracked[key], !request.started, request.observers.isEmpty { tracked[key] = nil }
+        if let request = tracked[key], !request.started, request.observers.isEmpty {
+            tracked[key] = nil
+            pendingCloud.removeAll { $0 == key }
+            pendingLocal.removeAll { $0 == key }
+        }
     }
 
     private func start() {
-        while active < 4 {
-            let pending = tracked.filter { !$0.value.started }
-            guard let (key, request) = pending.first(where: { CloudLocations.contains($0.key.entry.url) })
-                ?? pending.first else { return }
+        while active < 4, !pendingCloud.isEmpty || !pendingLocal.isEmpty {
+            let key = pendingCloud.isEmpty ? pendingLocal.removeFirst() : pendingCloud.removeFirst()
+            guard let request = tracked[key] else { continue }
             tracked[key]?.started = true
             active += 1
             let read = read

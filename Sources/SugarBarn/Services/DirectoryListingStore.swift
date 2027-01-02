@@ -8,11 +8,16 @@ struct DirectorySnapshot: Sendable {
     let version: UUID
     let validated: ContinuousClock.Instant
     let cost: Int
+    let baseVersion: UUID?
+    let changedPaths: Set<String>
 
-    init(entries: [FileEntry], identity: FileIdentity, version: UUID = UUID()) {
+    init(entries: [FileEntry], identity: FileIdentity, version: UUID = UUID(),
+         baseVersion: UUID? = nil, changedPaths: Set<String> = []) {
         self.entries = entries
         self.identity = identity
         self.version = version
+        self.baseVersion = baseVersion
+        self.changedPaths = changedPaths
         validated = .now
         cost = entries.reduce(0) { $0 + 320 + $1.id.utf8.count * 2 + $1.type.utf8.count }
     }
@@ -21,6 +26,9 @@ struct DirectorySnapshot: Sendable {
 @MainActor
 final class DirectoryListingStore {
     static let shared = DirectoryListingStore()
+    // Keep recent local directories warm, but still revalidate older listings on return.
+    nonisolated static let retention: Duration = .seconds(24 * 60 * 60)
+    private static let patchLimit = 200
 
     enum Scope: Hashable, Sendable { case listing, folders }
     typealias Reader = @Sendable (URL, Bool, Scope, CancellationFlag, (([FileEntry]) -> Void)?) throws -> [FileEntry]
@@ -72,11 +80,66 @@ final class DirectoryListingStore {
         var accessed: UInt64
         var dirty: Bool
         var pending = DirectoryChange()
+        var discardPresentation: (() -> Void)?
+
+        @MainActor mutating func invalidate(_ change: DirectoryChange, path: String) {
+            dirty = true
+            guard pending.roots.isEmpty else { return }
+            pending.merge(change)
+            // A long-lived watcher must not accumulate an unbounded list of paths.
+            if !pending.roots.isEmpty || pending.paths.count > DirectoryListingStore.patchLimit {
+                pending = DirectoryChange(roots: [URL(fileURLWithPath: path, isDirectory: true)])
+            }
+        }
     }
 
     private struct Observer {
         let preview: (([FileEntry]) -> Void)?
         let continuation: CheckedContinuation<DirectorySnapshot, Error>
+    }
+
+    private final class Watch {
+        var stream: DirectoryEvents?
+        var backgroundAlias: DirectoryEventRoot?
+        private var initialIdentity: FileIdentity?
+        private var firstDelivery: ContinuousClock.Instant?
+        private var initialEvents: [DirectoryEvent] = []
+        var observers: [UUID: ([DirectoryEvent]) -> Void] = [:]
+        var expiry: Task<Void, Never>?
+        var used: UInt64 = 0
+
+        init(root: URL) {
+            initialIdentity = try? FileIdentity(root, follow: true)
+            // Opening a newly created directory can race the system's original
+            // create batch. Keep the normal coalescing window only at startup.
+            if let identity = initialIdentity {
+                let birth = Double(identity.birthSeconds) + Double(identity.birthNanos) / 1e9
+                let age = Date().timeIntervalSince1970 - birth
+                if age >= 0, age < DirectoryEvents.latency {
+                    firstDelivery = .now + .seconds(DirectoryEvents.latency - age)
+                }
+            }
+        }
+
+        @MainActor
+        func batch(_ events: [DirectoryEvent], root: URL) async -> [DirectoryEvent] {
+            guard let identity = initialIdentity else { return events }
+            if let firstDelivery {
+                let waiting = !initialEvents.isEmpty
+                initialEvents.append(contentsOf: events)
+                if !events.contains(where: \.needsRescan) {
+                    guard !waiting else { return [] }
+                    if firstDelivery > .now { try? await Task.sleep(until: firstDelivery, clock: .continuous) }
+                }
+                self.firstDelivery = nil
+                guard !initialEvents.isEmpty else { return [] }
+            }
+            initialIdentity = nil
+            defer { initialEvents = [] }
+            return DirectoryEvent.initialChanges(initialEvents.isEmpty ? events : initialEvents, root: root, identity: identity)
+        }
+
+        deinit { expiry?.cancel() }
     }
 
     private final class Read {
@@ -91,14 +154,18 @@ final class DirectoryListingStore {
     private let limits: Limits
     private let reader: Reader
     private let didSubscribe: (Int) -> Void
+    private let backgroundWatchGrace: Duration
+    private let cacheLifetime: Duration
+    private let backgroundWatchLimit: Int
     private var records: [Key: Record] = [:]
     private var reads: [Key: Read] = [:]
     private var use: UInt64 = 0
     private var entryCount = 0
     private var bytes = 0
-    private var watchers: [String: Int] = [:]
+    private var watchers: [String: Watch] = [:]
     private var aliases: [URL: DirectoryEventRoot] = [:]
     private var aliasUses: [URL: Int] = [:]
+    private var backgroundWatchUse: UInt64 = 0
     private var pressure: DispatchSourceMemoryPressure?
     private var subscription: DirectoryChanges.Subscription?
 
@@ -120,10 +187,14 @@ final class DirectoryListingStore {
             return entries
         case .folders: return try DirectoryReader.folders(in: url, showHidden: hidden, cancel: flag)
         }
-    }) {
+    }, backgroundWatchGrace: Duration = DirectoryListingStore.retention, cacheLifetime: Duration = .seconds(30 * 60),
+         backgroundWatchLimit: Int = 32) {
         self.limits = limits
         self.reader = reader
         self.didSubscribe = didSubscribe
+        self.backgroundWatchGrace = backgroundWatchGrace
+        self.cacheLifetime = cacheLifetime
+        self.backgroundWatchLimit = max(0, backgroundWatchLimit)
         subscription = DirectoryChanges.shared.subscribe { [weak self] change in
             guard let self else { return false }
             self.invalidate(change)
@@ -135,9 +206,37 @@ final class DirectoryListingStore {
         self.pressure = pressure
     }
 
-    func watching(_ root: DirectoryEventRoot) -> DirectoryChanges.Subscription {
+    // Use the same stream while a directory is visible and while it is cached.
+    // Recreating a stream at either boundary can lose events still in the FSEvents batch.
+    func watching(_ root: DirectoryEventRoot, events: @escaping ([DirectoryEvent]) -> Void = { _ in })
+        -> DirectoryChanges.Subscription? {
         let path = root.physical.path
-        watchers[path, default: 0] += 1
+        let watch = watchers[path] ?? Watch(root: root.physical)
+        if watch.stream == nil {
+            let route = DirectoryEventRoot(physical: root.physical)
+            watch.stream = DirectoryEvents(root: route, deliverFirstImmediately: true) { [weak self, weak watch] events in
+                Task { @MainActor in
+                    guard let watch else { return }
+                    let batch = await watch.batch(events, root: route.physical)
+                    guard !batch.isEmpty, let self, self.watchers[path] === watch else { return }
+                    if batch.contains(where: \.rootChanged) { self.watchers[path] = nil }
+                    // Streams are recursive. Other cached directories have their own
+                    // streams, so ignore deep edits when invalidating this listing.
+                    let direct = batch.filter {
+                        $0.needsRescan || $0.path == path || ($0.path as NSString).deletingLastPathComponent == path
+                    }
+                    if !direct.isEmpty { self.invalidate(DirectoryChange(events: direct, root: route)) }
+                    for receive in watch.observers.values { receive(batch) }
+                }
+            }
+            guard watch.stream != nil else { return nil }
+            watchers[path] = watch
+        }
+        watch.expiry?.cancel()
+        watch.expiry = nil
+        watch.backgroundAlias = nil
+        let id = UUID()
+        watch.observers[id] = events
         aliases[root.display] = root
         aliasUses[root.display, default: 0] += 1
         let registration = DirectoryChanges.shared.register(root)
@@ -145,26 +244,28 @@ final class DirectoryListingStore {
             withExtendedLifetime(registration) {}
             Task { @MainActor in
                 guard let self else { return }
-                self.watchers[path, default: 1] -= 1
                 self.aliasUses[root.display, default: 1] -= 1
                 if self.aliasUses[root.display] == 0 {
                     self.aliasUses[root.display] = nil
                     self.aliases[root.display] = nil
                 }
-                if self.watchers[path] == 0 {
-                    self.watchers[path] = nil
-                    for key in self.records.keys where key.path == path {
-                        self.records[key]?.dirty = true
-                        self.records[key]?.pending.roots.insert(URL(fileURLWithPath: path))
-                    }
-                }
+                guard let watch = self.watchers[path], watch.observers.removeValue(forKey: id) != nil,
+                      watch.observers.isEmpty else { return }
+                // A change submitted using the last displayed path can precede
+                // its physical FSEvent while this directory is in the background.
+                if root.display.path != path { watch.backgroundAlias = root }
+                self.keepBackgroundWatch(watch, path: path)
             }
         }
     }
 
     func invalidate(_ event: DirectoryChange) {
         var change = event
-        for root in aliases.values where root.display.path != root.physical.path {
+        var routes = aliases
+        for watch in watchers.values {
+            if let root = watch.backgroundAlias, routes[root.display] == nil { routes[root.display] = root }
+        }
+        for root in routes.values where root.display.path != root.physical.path {
             let related = event.matching(root, recursive: true)
             for (url, effect) in related.paths {
                 if let components = root.relativeComponents(of: url.path) {
@@ -188,8 +289,7 @@ final class DirectoryListingStore {
             guard !relevant.isEmpty else { continue }
             if replace { remove(key) }
             else {
-                records[key]?.dirty = true
-                records[key]?.pending.merge(relevant)
+                records[key]?.invalidate(relevant, path: key.path)
             }
             if let read = reads[key] {
                 read.change.merge(relevant)
@@ -202,6 +302,8 @@ final class DirectoryListingStore {
     func fetch(_ url: URL, hidden: Bool, scope: Scope = .listing, force: Bool = false,
                onCached: ((DirectorySnapshot) -> Void)? = nil,
                onPreview: (([FileEntry]) -> Void)? = nil) async throws -> DirectorySnapshot {
+        let fetchStage = DirectoryMetrics.begin("Directory Fetch")
+        defer { DirectoryMetrics.end("Directory Fetch", fetchStage) }
         let source: Source
         do {
             source = try await Task.detached(priority: .userInitiated) {
@@ -220,22 +322,42 @@ final class DirectoryListingStore {
         var localPatch: (DirectorySnapshot, DirectoryChange)?
         if !force, source.local, let (record, folders) = lookup(source.key) {
             let snapshot = folders ? DirectorySnapshot(entries: record.snapshot.entries.filter(\.browsable),
-                                                       identity: record.snapshot.identity, version: record.snapshot.version) : record.snapshot
-            if !record.dirty, record.snapshot.validated.duration(to: .now) < .seconds(60), watchers[source.key.path] != nil {
+                                                       identity: record.snapshot.identity, version: record.snapshot.version,
+                                                       baseVersion: record.snapshot.baseVersion, changedPaths: record.snapshot.changedPaths) : record.snapshot
+            // A create/delete can precede delivery of the batched FSEvents notification.
+            // If the changed paths are known, the incremental branch below still wins.
+            let currentStamp = snapshot.identity.modifiedSeconds == source.identity.modifiedSeconds
+                && snapshot.identity.modifiedNanos == source.identity.modifiedNanos
+            let fresh = record.snapshot.validated.duration(to: .now) < cacheLifetime
+            if !record.dirty, currentStamp, fresh, hasWatcher(source.key.path) {
                 let rendered = try await displayed(snapshot, source: source)
                 if let (current, _) = lookup(source.key), current.snapshot.version == record.snapshot.version,
-                   !current.dirty, watchers[source.key.path] != nil {
+                   !current.dirty, hasWatcher(source.key.path) {
                     DirectoryMetrics.event("Directory Cache Hit", count: snapshot.entries.count)
                     return rendered
                 }
                 return try await fetch(url, hidden: hidden, scope: scope, onCached: onCached, onPreview: onPreview)
             }
-            if watchers[source.key.path] != nil, record.pending.roots.isEmpty,
-               !record.pending.paths.isEmpty, record.pending.paths.count <= 200,
-               record.snapshot.validated.duration(to: .now) < .seconds(60) {
+            if hasWatcher(source.key.path), record.pending.roots.isEmpty,
+               !record.pending.paths.isEmpty, record.pending.paths.count <= Self.patchLimit, fresh {
+                if folders {
+                    // The pending changes belong to the full listing. Reconcile it once
+                    // instead of starting an independent folder scan and evicting it.
+                    let listing = try await fetch(url, hidden: hidden)
+                    return DirectorySnapshot(entries: listing.entries.filter(\.browsable), identity: listing.identity,
+                                             version: listing.version, baseVersion: listing.baseVersion,
+                                             changedPaths: listing.changedPaths)
+                }
                 localPatch = (snapshot, record.pending)
             }
-            if let onCached { onCached(try await displayed(snapshot, source: source)) }
+            if let onCached {
+                DirectoryMetrics.event("Directory Cache Stale", count: snapshot.entries.count)
+                onCached(try await displayed(snapshot, source: source))
+            }
+        } else if force {
+            DirectoryMetrics.event("Directory Cache Bypass")
+        } else {
+            DirectoryMetrics.event("Directory Cache Miss")
         }
         let observer = UUID()
         let snapshot: DirectorySnapshot = try await withTaskCancellationHandler {
@@ -288,8 +410,53 @@ final class DirectoryListingStore {
         return try await displayed(snapshot, source: source)
     }
 
+    // Logical rows and indexes must not outlive their backing local directory record.
+    func trackPresentation(version: UUID, discard: @escaping () -> Void) -> Bool {
+        guard let key = records.first(where: { $0.value.snapshot.version == version })?.key,
+              hasWatcher(key.path), records[key]?.pending.roots.isEmpty == true else { return false }
+        records[key]?.discardPresentation = discard
+        return true
+    }
+
     func discardUnused() {
-        for key in records.keys where watchers[key.path] == nil { remove(key) }
+        for (path, watch) in watchers where watch.observers.isEmpty { watchers[path] = nil }
+        for key in records.keys {
+            if !hasWatcher(key.path) { remove(key) }
+            else {
+                records[key]?.discardPresentation?()
+                records[key]?.discardPresentation = nil
+            }
+        }
+    }
+
+    private func hasWatcher(_ path: String) -> Bool { watchers[path] != nil }
+
+    private func keepBackgroundWatch(_ watch: Watch, path: String) {
+        guard backgroundWatchLimit > 0, records.keys.contains(where: { $0.path == path }) else {
+            expireBackgroundWatch(path)
+            return
+        }
+        backgroundWatchUse &+= 1
+        watch.used = backgroundWatchUse
+        let grace = backgroundWatchGrace
+        watch.expiry = Task { @MainActor [weak self] in
+            do { try await ContinuousClock().sleep(for: grace) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.expireBackgroundWatch(path)
+        }
+        let inactive = watchers.filter { $0.value.observers.isEmpty }
+        if inactive.count > backgroundWatchLimit,
+           let oldest = inactive.min(by: { $0.value.used < $1.value.used })?.key {
+            DirectoryMetrics.event("Directory Cache Background Watch Evicted")
+            expireBackgroundWatch(oldest)
+        }
+    }
+
+    private func expireBackgroundWatch(_ path: String) {
+        guard watchers[path]?.observers.isEmpty == true else { return }
+        watchers[path] = nil
+        for key in records.keys where key.path == path { remove(key) }
     }
 
     private func displayed(_ snapshot: DirectorySnapshot, source: Source) async throws -> DirectorySnapshot {
@@ -298,7 +465,11 @@ final class DirectoryListingStore {
         let displayed = try await Task.detached(priority: .userInitiated) {
             let entries = snapshot.entries.map { $0.displayed(in: display) }
             try source.verify(display)
-            return DirectorySnapshot(entries: entries, identity: snapshot.identity, version: snapshot.version)
+            let changedPaths = Set(snapshot.changedPaths.map { path in
+                source.root.displayedPath(path)?.path ?? path
+            })
+            return DirectorySnapshot(entries: entries, identity: snapshot.identity, version: snapshot.version,
+                                     baseVersion: snapshot.baseVersion, changedPaths: changedPaths)
         }.value
         try Task.checkCancellation()
         return displayed
@@ -371,7 +542,7 @@ final class DirectoryListingStore {
                 let change = current.change
                 current.change = DirectoryChange()
                 current.latestPreview = []
-                if change.roots.isEmpty, change.paths.count <= 200, case .success(let snapshot) = result {
+                if change.roots.isEmpty, change.paths.count <= Self.patchLimit, case .success(let snapshot) = result {
                     reconcile(snapshot, change: change, read: current, source: source)
                 } else {
                     run(current, source: source)
@@ -382,13 +553,16 @@ final class DirectoryListingStore {
         }
     }
 
-    private func reconcile(_ snapshot: DirectorySnapshot, change: DirectoryChange, read: Read, source: Source) {
+    private func reconcile(_ snapshot: DirectorySnapshot, change: DirectoryChange, read: Read, source: Source,
+                           canRetry: Bool = true) {
         let id = read.id
         let key = source.key
         let cancel = read.cancel
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 Result {
+                    let stage = DirectoryMetrics.begin("Reconcile Listing", count: change.paths.count)
+                    defer { DirectoryMetrics.end("Reconcile Listing", stage) }
                     let paths = Set(change.paths.keys.map(\.path))
                     var replacements: [String: FileEntry] = [:]
                     for path in paths {
@@ -397,19 +571,34 @@ final class DirectoryListingStore {
                         if let entry = try DirectoryReader.entry(at: url, showHidden: key.hidden),
                            key.scope == .listing || entry.browsable { replacements[entry.id] = entry }
                     }
-                    let entries = try DirectoryReader.replacing(snapshot.entries, with: replacements, paths: paths,
-                                                                showHidden: key.hidden).entries
+                    let patch = try DirectoryReader.replacing(snapshot.entries, with: replacements, paths: paths,
+                                                              showHidden: key.hidden)
                     try source.verify(source.root.physical)
-                    return DirectorySnapshot(entries: entries, identity: source.identity)
+                    let changedPaths = paths.union(patch.renamed.keys).union(patch.renamed.values)
+                    return DirectorySnapshot(entries: patch.entries, identity: source.identity,
+                                             baseVersion: snapshot.version, changedPaths: changedPaths)
                 }
             }.value
             guard let read = reads[key], read.id == id else { return }
-            if !read.change.isEmpty || (try? result.get()) == nil {
-                read.change = DirectoryChange()
-                run(read, source: source)
-            } else {
-                finish(read, source: source, result: result)
+            let pending = read.change
+            read.change = DirectoryChange()
+            if case .success = result {
+                if pending.isEmpty {
+                    finish(read, source: source, result: result)
+                    return
+                }
+                // A local edit and its FSEvent can arrive on either side of a patch.
+                // Retry once against the same base so all changed paths are preserved.
+                if canRetry, pending.roots.isEmpty {
+                    var merged = change
+                    merged.merge(pending)
+                    if merged.paths.count <= Self.patchLimit {
+                        reconcile(snapshot, change: merged, read: read, source: source, canRetry: false)
+                        return
+                    }
+                }
             }
+            run(read, source: source)
         }
     }
 
@@ -425,10 +614,10 @@ final class DirectoryListingStore {
     }
 
     private func insert(_ snapshot: DirectorySnapshot, for key: Key) {
-        remove(key)
+        remove(key, replacing: true)
         guard limits.directories > 0, snapshot.entries.count <= limits.entries, snapshot.cost <= limits.bytes else { return }
         use &+= 1
-        records[key] = Record(snapshot: snapshot, accessed: use, dirty: watchers[key.path] == nil)
+        records[key] = Record(snapshot: snapshot, accessed: use, dirty: !hasWatcher(key.path))
         entryCount += snapshot.entries.count
         bytes += snapshot.cost
         while records.count > limits.directories || entryCount > limits.entries || bytes > limits.bytes {
@@ -437,9 +626,14 @@ final class DirectoryListingStore {
         }
     }
 
-    private func remove(_ key: Key) {
+    private func remove(_ key: Key, replacing: Bool = false) {
         guard let record = records.removeValue(forKey: key) else { return }
+        record.discardPresentation?()
         entryCount -= record.snapshot.entries.count
         bytes -= record.snapshot.cost
+        if !replacing, watchers[key.path]?.observers.isEmpty == true,
+           !records.keys.contains(where: { $0.path == key.path }) {
+            watchers[key.path] = nil
+        }
     }
 }

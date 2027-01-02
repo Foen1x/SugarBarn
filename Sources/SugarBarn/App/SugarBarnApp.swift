@@ -76,27 +76,34 @@ extension Browser {
     func tabCommands(_ tab: BrowserTab) -> MenuParts {
         let pane = tab.left
         let path = pane.remoteLocation?.path.absolute ?? pane.directory?.path ?? pane.location?.url.path
-        let entry = pane.directory.flatMap { url -> FileEntry? in
-            guard pane.resourceLibraryID == nil, url.path != "/",
-                  (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume != true else { return nil }
-            return try? FileEntry(url)
+        var rename: FileCommand
+        if let url = pane.directory, pane.resourceLibraryID == nil, url.path != "/",
+           (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume == false,
+           let entry = try? FileEntry(url), entry.browsable {
+            let reference = FileReference(entry.url)
+            rename = renameCommand([entry], pane: pane, inline: false, reference: reference).validating([reference])
+            rename.hint = ""
+        } else {
+            rename = FileCommand(title: "重命名", icon: "pencil", key: "rename", reason: "当前标签没有可重命名的本地文件夹") {}
         }
-        var rename = entry.map { renameCommand([$0], pane: pane, inline: false) }
-            ?? FileCommand(title: "重命名", icon: "pencil", key: "rename", reason: "当前标签没有可重命名的本地文件夹") {}
-        rename.hint = ""
         return MenuParts(primary: [
             FileCommand(title: "复制名称", icon: "textformat", key: "copyName") { self.copyText(tab.label) },
             FileCommand(title: "复制路径", icon: "link", key: "path", reason: path == nil ? "当前标签没有目录路径" : nil) {
                 if let path { self.copyText(path) }
             },
-            rename,
+            rename
+        ] + tabManagementCommands(tab))
+    }
+
+    func tabManagementCommands(_ tab: BrowserTab) -> [FileCommand] {
+        [
             FileCommand(title: "复制标签", icon: "plus.square.on.square", key: "duplicateTab") { self.duplicateTab(tab) },
             FileCommand(title: "关闭其他标签", icon: "xmark", key: "closeOthers",
                         reason: tabs.count == 1 ? "没有其他标签" : nil) {
                 for other in self.tabs where other.id != tab.id { self.closeTab(other) }
             },
             FileCommand(title: "关闭标签", icon: "xmark.square", hint: "⇧⌘W", key: "closeTab") { self.closeTab(tab) }
-        ])
+        ]
     }
 
     func snapshot(_ tab: BrowserTab) -> TabSnapshot {
@@ -142,6 +149,11 @@ struct BrowserMenus: Commands {
     private let operations = OperationCenter.shared
 
     var body: some Commands {
+        commands(for: browser)
+    }
+
+    @CommandsBuilder
+    func commands(for browser: Browser?) -> some Commands {
         CommandGroup(after: .toolbar) {
             Button(menuTitle("自定工具栏…", shortcut: "editToolbar")) { browser?.showingToolbarEditor = true }.disabled(browser == nil)
         }
@@ -172,29 +184,27 @@ struct BrowserMenus: Commands {
         }
         CommandMenu("文件操作") {
             if let browser {
-                let pane = browser.pane
-                let entries = pane.selected
-                Button(menuTitle("打开", shortcut: "open")) { browser.open(entries) }.disabled(entries.isEmpty)
-                button(browser.previewCommand(entries))
-                button(browser.renameCommand(entries, pane: pane))
+                Button(menuTitle("打开", shortcut: "open")) { browser.open(browser.pane.selected) }.disabled(browser.pane.selected.isEmpty)
+                button(browser.previewCommand(browser.pane.selected))
+                button(browser.renameCommand(browser.pane.selected, pane: browser.pane))
                 Divider()
-                button(browser.createCommand(pane.directory, folder: true))
-                button(browser.createCommand(pane.directory, folder: false))
+                button(browser.createCommand(browser.pane.directory, folder: true))
+                button(browser.createCommand(browser.pane.directory, folder: false))
                 Divider()
-                button(browser.copyCommand(entries))
-                button(browser.copyCommand(entries, cut: true, showsSource: pane.showsSource))
-                button(browser.pasteCommand(pane.directory))
-                button(browser.stackCommand(entries))
-                button(browser.archiveCommand(entries, in: pane))
-                button(browser.archiveCommand(entries, in: pane, extracting: true))
-                button(browser.shareCommand(entries))
+                button(browser.copyCommand(browser.pane.selected))
+                button(browser.copyCommand(browser.pane.selected, cut: true, showsSource: browser.pane.showsSource))
+                button(browser.pasteCommand(browser.pane.directory))
+                button(browser.stackCommand(browser.pane.selected))
+                button(browser.archiveCommand(browser.pane.selected, in: browser.pane))
+                button(browser.archiveCommand(browser.pane.selected, in: browser.pane, extracting: true))
+                button(browser.shareCommand(browser.pane.selected))
                 Menu("位置") {
-                    button(browser.selectedPathsCommand(entries, directory: pane.directory), shortcut: "path")
-                    button(browser.informationCommand(entries), shortcut: "info")
+                    button(browser.selectedPathsCommand(browser.pane.selected, directory: browser.pane.directory), shortcut: "path")
+                    button(browser.informationCommand(browser.pane.selected), shortcut: "info")
                 }
                 Divider()
-                button(browser.transferCommand(.copy, pane: pane, entries: entries))
-                button(browser.transferCommand(.move, pane: pane, entries: entries))
+                button(browser.transferCommand(.copy, pane: browser.pane, entries: browser.pane.selected))
+                button(browser.transferCommand(.move, pane: browser.pane, entries: browser.pane.selected))
                 button(browser.compareCommand(), shortcut: "compare")
                 button(browser.directorySyncCommand(), shortcut: "directorySync")
                 button(browser.diskSurveyCommand(), shortcut: "diskSurvey")
@@ -211,7 +221,7 @@ struct BrowserMenus: Commands {
                     Button(menuTitle("管理远程动作…", shortcut: "manageRemoteActions")) { browser.showingRemoteActions = true }
                 }
                 Divider()
-                button(browser.trashCommand(entries))
+                button(browser.trashCommand(browser.pane.selected))
             }
         }
         CommandMenu("视图") {
@@ -239,7 +249,7 @@ struct BrowserMenus: Commands {
                 Button(menuTitle("显示暂存区", shortcut: "stack")) { browser.toggleStack() }
                 Toggle(menuTitle("检查器", shortcut: "inspector"), isOn: Binding(get: { browser.moduleInspectorVisible }, set: { _ in browser.inspectorCommand().perform() }))
 
-                button(browser.terminalCommand(pane.directory, targeted: false))
+                button(browser.terminalCommand(browser.pane.directory, targeted: false))
 
                 Button(menuTitle("任务中心", shortcut: "tasks")) { browser.showingTasks = true }
                 Button(menuTitle("自定右键菜单…", shortcut: "editMenus")) { browser.customizeMenu(.file) }
@@ -285,9 +295,13 @@ struct BrowserMenus: Commands {
         return label.isEmpty ? title : "\(title)    \(label)"
     }
 
-    private func button(_ command: FileCommand, shortcut: String? = nil) -> some View {
-        Button(menuTitle(command.title, shortcut: shortcut ?? command.key), action: command.perform)
-            .disabled(!command.enabled)
+    private func button(_ resolve: @autoclosure @escaping () -> FileCommand, shortcut: String? = nil) -> some View {
+        let command = resolve()
+        return Button(menuTitle(command.title, shortcut: shortcut ?? command.key)) {
+            let current = resolve()
+            if current.enabled { current.perform() }
+        }
+        .disabled(!command.enabled)
     }
 }
 

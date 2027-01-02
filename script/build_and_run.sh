@@ -28,7 +28,11 @@ stop_workspace_app() {
 }
 
 launch_workspace_app() {
-  /usr/bin/open -n "$app"
+  if [[ "$mode" == --telemetry || "${SUGARBARN_DIRECTORY_METRICS:-}" == 1 ]]; then
+    /usr/bin/open -n --env SUGARBARN_DIRECTORY_METRICS=1 "$app"
+  else
+    /usr/bin/open -n "$app"
+  fi
   /usr/bin/osascript -l JavaScript - "$app" <<'JXA'
 ObjC.import('AppKit')
 
@@ -128,7 +132,8 @@ case "$mode" in
     ;;
   --telemetry)
     launch_workspace_app
-    /usr/bin/log stream --info --style compact --predicate "subsystem == \"$bundle_id\""
+    /usr/bin/log stream --level info --signpost --style compact \
+      --predicate "subsystem == \"$bundle_id\" OR (subsystem == \"com.sugarbarn\" AND category == \"Directory\")"
     ;;
   *) echo "usage: $0 [run|--build|--debug|--logs|--telemetry|--verify]" >&2; exit 2 ;;
 esac

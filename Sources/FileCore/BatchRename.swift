@@ -45,17 +45,21 @@ public struct BatchRenameResult: Sendable {
     public var failures: [String] = []
 
     public func resultingPaths(for sources: [URL]) -> Set<String> {
+        Set(resultingURLs(for: sources).map(\.path))
+    }
+
+    public func resultingURLs(for sources: [URL]) -> [URL] {
         let names = Dictionary(undoRecords.map { ($0.original.path, $0.current.lastPathComponent) },
                                uniquingKeysWith: { _, last in last })
-        return Set(sources.map { source in
+        return sources.map { source in
             var original = ""
             var components: [String] = []
             for component in source.pathComponents.dropFirst() {
                 original += "/" + component
                 components.append(names[original] ?? component)
             }
-            return "/" + components.joined(separator: "/")
-        })
+            return URL(fileURLWithPath: "/" + components.joined(separator: "/"), isDirectory: source.hasDirectoryPath)
+        }
     }
 }
 

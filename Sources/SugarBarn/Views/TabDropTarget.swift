@@ -3,6 +3,8 @@ import FileCore
 import SwiftUI
 
 struct TabDropTarget: NSViewRepresentable {
+    static let selectedFont = NSFont.systemFont(ofSize: 12, weight: .bold)
+
     let browser: Browser
     let tab: BrowserTab
     let sleeping: Bool
@@ -10,6 +12,12 @@ struct TabDropTarget: NSViewRepresentable {
     @Environment(\.appTheme) private var theme
 
     func makeNSView(context: Context) -> Control { Control() }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Control, context: Context) -> CGSize? {
+        // Keep the button inside the space reserved for the label, even for long titles.
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
+    }
 
     func updateNSView(_ button: Control, context: Context) {
         button.browser = browser
@@ -36,6 +44,7 @@ struct TabDropTarget: NSViewRepresentable {
             super.init(frame: .zero)
             isBordered = false
             imagePosition = .imageLeading
+            cell?.usesSingleLineMode = true
             lineBreakMode = .byTruncatingTail
             alignment = .left
             target = self
@@ -50,7 +59,7 @@ struct TabDropTarget: NSViewRepresentable {
             title = proposal == nil ? tab.label : ""
             image = proposal == nil ? NSImage(systemSymbolName: sleeping ? "moon" : tab.split ? "rectangle.split.2x1" : tab.left.isRecentFiles ? "clock" : "folder",
                                               accessibilityDescription: nil) : nil
-            let labelFont = NSFont.systemFont(ofSize: 12, weight: selected ? .bold : .regular)
+            let labelFont = selected ? TabDropTarget.selectedFont : NSFont.systemFont(ofSize: 12)
             font = labelFont
             contentTintColor = theme.palette?.buttonText
             if let color = theme.palette?.buttonText {

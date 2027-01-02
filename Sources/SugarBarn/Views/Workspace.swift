@@ -10,8 +10,38 @@ private final class WorkspaceBrowser: ObservableObject {
 struct Workspace: View {
     @StateObject private var model = WorkspaceBrowser()
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.appTheme) private var theme
     private var browser: Browser { model.browser }
+
+    var body: some View {
+        WorkspaceLayout(browser: browser)
+            .focusedSceneValue(\.browser, browser)
+            .task {
+                browser.recordViewedFolder()
+                RemoteMounts.shared.refresh(browser.library.remoteMappings)
+                RemoteSessions.shared.start()
+                RemoteSessions.shared.restoreWorkspace(browser.workspaceID)
+            }
+            .onChange(of: browser.library.remoteMappings) { previous, current in
+                browser.refreshRemoteRoots(from: previous, to: current)
+            }
+            .onChange(of: browser.library.resourceLibraries) { _, _ in browser.refreshResourceLibraries() }
+            .onChange(of: browser.library.volumeRevision) { _, _ in
+                browser.refreshVolumes()
+                RemoteMounts.shared.refresh(browser.library.remoteMappings)
+            }
+            .onChange(of: browser.settings.hidden) { _, _ in browser.updateHidden() }
+            .onChange(of: browser.settings.tabCacheLifetime) { _, _ in browser.scheduleTabExpiry() }
+            .background(WindowLifecycle(browser: browser, openWindow: openWindow))
+            .inspector(isPresented: Binding(get: { browser.showingInspector }, set: { browser.showingInspector = $0 })) {
+                MetadataInspector(browser: browser)
+            }
+            .modifier(WorkspaceSheets(browser: browser))
+    }
+}
+
+private struct WorkspaceLayout: View {
+    let browser: Browser
+    @Environment(\.appTheme) private var theme
     private var sideModules: [WorkspaceModule] { browser.visibleWorkspaceModules(in: .right) }
     private var bottomModules: [WorkspaceModule] { browser.visibleWorkspaceModules(in: .bottom) }
 
@@ -39,28 +69,6 @@ struct Workspace: View {
         .frame(minWidth: contentMinimumWidth + 175, minHeight: windowMinimumHeight)
         .background(theme.windowColor)
         .ignoresSafeArea(.container, edges: .top)
-        .focusedSceneValue(\.browser, browser)
-        .task {
-            browser.recordViewedFolder()
-            RemoteMounts.shared.refresh(browser.library.remoteMappings)
-            RemoteSessions.shared.start()
-            RemoteSessions.shared.restoreWorkspace(browser.workspaceID)
-        }
-        .onChange(of: browser.library.remoteMappings) { previous, current in
-            browser.refreshRemoteRoots(from: previous, to: current)
-        }
-        .onChange(of: browser.library.resourceLibraries) { _, _ in browser.refreshResourceLibraries() }
-        .onChange(of: browser.library.volumeRevision) { _, _ in
-            browser.refreshVolumes()
-            RemoteMounts.shared.refresh(browser.library.remoteMappings)
-        }
-        .onChange(of: browser.settings.hidden) { _, _ in browser.updateHidden() }
-        .onChange(of: browser.settings.tabCacheLifetime) { _, _ in browser.scheduleTabExpiry() }
-        .background(WindowLifecycle(browser: browser, openWindow: openWindow))
-        .inspector(isPresented: Binding(get: { browser.showingInspector }, set: { browser.showingInspector = $0 })) {
-            MetadataInspector(browser: browser)
-        }
-        .modifier(WorkspaceSheets(browser: browser))
     }
 
     private var workspaceContent: some View {
@@ -117,7 +125,7 @@ struct Workspace: View {
                     }
                 }
                 Divider()
-                statusBar
+                WorkspaceStatusBar(browser: browser)
             }
             .frame(minWidth: contentMinimumWidth, maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
@@ -135,14 +143,16 @@ struct Workspace: View {
             PaneContainer(browser: browser, pane: browser.tab.left, position: "文件")
         }
     }
+}
 
-    private var statusBar: some View {
+private struct WorkspaceStatusBar: View {
+    let browser: Browser
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
         HStack(spacing: 9) {
             let pane = browser.pane
-            let count = pane.remoteLocation == nil ? pane.rows.count : pane.remoteRows.count
-            let selectedCount = pane.remoteLocation == nil ? pane.selection.count : pane.remoteSelection.count
-            Text("\(count) 项 · 已选 \(selectedCount) 项").monospacedDigit()
-                .accessibilityLabel("\(browser.tab.split ? browser.tab.onRight ? "右窗格" : "左窗格" : "文件列表")，\(count) 项，已选 \(selectedCount) 项")
+            PaneItemCount(browser: browser, pane: pane)
             if let drag = browser.dragMessage {
                 Label(drag, systemImage: "arrow.down.to.line").foregroundStyle(theme.accentColor)
             } else if let notice = browser.operations.notice {
@@ -163,7 +173,7 @@ struct Workspace: View {
             Button("暂存区 \(browser.operations.stack.count)", systemImage: "tray.full") { browser.toggleStack() }
                 .help("暂存区 · \(browser.operations.stack.count) 项")
             Button("终端", systemImage: "terminal") { browser.showTerminal() }
-                .disabled(pane.directory == nil && pane.remoteLocation == nil && browser.terminal == nil)
+                .disabled(!pane.hasDirectory && pane.remoteLocation == nil && browser.terminal == nil)
                 .help("显示或收起终端 \(browser.settings.shortcut(for: "terminal").label)")
             let taskCount = browser.operations.jobs.filter { $0.running || $0.scheduled || $0.failed > 0 }.count
                 + RemoteTransfers.shared.items.count { $0.needsWork }
@@ -177,6 +187,18 @@ struct Workspace: View {
         }
         .font(.caption).buttonStyle(AppButtonStyle.borderless).padding(.horizontal, 9).frame(height: 30)
         .background(theme.chromeBackground)
+    }
+}
+
+private struct PaneItemCount: View {
+    let browser: Browser
+    let pane: Pane
+
+    var body: some View {
+        let count = pane.remoteLocation == nil ? pane.rowCount : pane.remoteRows.count
+        let selected = pane.remoteLocation == nil ? pane.selectionCount : pane.remoteSelection.count
+        Text("\(count) 项 · 已选 \(selected) 项").monospacedDigit()
+            .accessibilityLabel("\(browser.tab.split ? browser.tab.onRight ? "右窗格" : "左窗格" : "文件列表")，\(count) 项，已选 \(selected) 项")
     }
 }
 
@@ -231,7 +253,7 @@ private struct WorkspaceSheets: ViewModifier {
 
 extension Pane {
     var minimumListWidth: CGFloat {
-        guard remoteLocation == nil, !isHome else { return 150 }
+        guard remoteLocation == nil, hasDirectory || !isHome else { return 150 }
         switch effectiveListLayout {
         case .details, .icons: return 150
         case .list: return 244
@@ -273,9 +295,11 @@ private struct PaneContainer: View {
             if let remote = pane.remoteLocation {
                 RemoteDirectoryView(browser: browser, pane: pane, location: remote)
             } else if pane.viewMode == .dualBrowse, let root = pane.dualBrowseRoot {
-                DualBrowseView(browser: browser, pane: pane, root: root) { localContent }
+                DualBrowseView(browser: browser, pane: pane, root: root) {
+                    LocalPaneContent(browser: browser, pane: pane)
+                }
             } else {
-                localContent
+                LocalPaneContent(browser: browser, pane: pane)
             }
         }
         .frame(minWidth: Self.minimumWidth(for: pane), maxWidth: .infinity, maxHeight: .infinity)
@@ -289,10 +313,16 @@ private struct PaneContainer: View {
         .accessibilityLabel(position + (active ? "，活动窗格" : ""))
         .onChange(of: browser.settings.cachesFolderSizes) { _, _ in pane.folderSizeDidChange() }
     }
+}
 
-    @ViewBuilder
-    private var localContent: some View {
-        if pane.isHome {
+// Read the listing inside its own body so the sibling tree does not observe row changes.
+private struct LocalPaneContent: View {
+    let browser: Browser
+    let pane: Pane
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
+        if !pane.hasDirectory && pane.isHome {
             HomePanel(browser: browser, pane: pane)
         } else if pane.viewMode == .columns, pane.directory != nil, !pane.showsSource {
             ColumnBrowser(browser: browser, pane: pane) { listing }
@@ -333,13 +363,14 @@ private struct PaneContainer: View {
             }
             if (pane.effectiveListLayout.usesGrid || pane.effectiveListLayout == .slideshow), browser.settings.checkboxes {
                 HStack {
-                    let all = Set(pane.rows.map(\.id))
-                    let count = pane.selection.intersection(all).count
-                    Button(count == 0 ? "☐ 选择可见项目" : count == all.count ? "☑ 取消全选" : "⊟ 选择全部可见项目") {
+                    let count = pane.selected.count
+                    let allSelected = count != 0 && count == pane.rowCount
+                    Button(count == 0 ? "☐ 选择可见项目" : allSelected ? "☑ 取消全选" : "⊟ 选择全部可见项目") {
                         browser.activate(pane)
-                        if count != 0 && count == all.count { pane.selection.subtract(all) }
-                        else { pane.selection.formUnion(all) }
-                    }.buttonStyle(AppButtonStyle.borderless).disabled(all.isEmpty).accessibilityLabel("已选 \(count) 个可见项目")
+                        let visible = pane.presentation.indexes.keys
+                        if allSelected { pane.selection.subtract(visible) }
+                        else { pane.selection.formUnion(visible) }
+                    }.buttonStyle(AppButtonStyle.borderless).disabled(!pane.hasRows).accessibilityLabel("已选 \(count) 个可见项目")
                     Spacer()
                 }.font(.caption).padding(.horizontal, 9)
             }
@@ -406,80 +437,117 @@ private struct PaneContainer: View {
     }
 
     private var fileRows: some View {
-            ZStack {
-                FileSurface(browser: browser, pane: pane, entries: pane.rows, selection: pane.selection,
-                            extensions: browser.settings.extensions, checkboxes: browser.settings.checkboxes,
-                            search: pane.showsSource, sort: pane.sort, ascending: pane.ascending,
-                            visibleColumns: pane.effectiveListLayout == .slideshow ? [] : pane.visibleColumns,
-                            sortColumn: pane.sortColumn,
-                            sortsByRecentAccess: pane.sortsByRecentAccess,
-                            columnWidths: pane.columnWidths,
-                            grouping: pane.presentation.treeRows == nil ? pane.grouping : .none,
-                            renameRequest: pane.renameRequest, focusRequest: pane.focusRequest,
-                            revealSelection: pane.revealSelection, scrollRequest: pane.scrollRequest,
-                            marked: FileClipboard.shared.cutPaths,
-                            folderSizesEnabled: browser.settings.cachesFolderSizes == true,
-                            contentRevisions: pane.fileContentRevisions, attributeRevisions: pane.fileAttributeRevisions,
-                            rowsRevision: pane.rowsRevision, rowIndexes: pane.presentation.indexes,
-                            treeRows: pane.presentation.treeRows, showsHiddenFiles: browser.settings.hidden,
-                            treeUpdate: pane.presentation.treeUpdate, rowDifference: pane.presentation.rowDifference,
-                            fileIconTheme: browser.selectedFileIconTheme,
-                            fileIconThemeRevision: FileIconThemeStore.shared.revision,
-                            listLayout: pane.effectiveListLayout, thumbnailScale: pane.thumbnailScale)
-                    .id(SurfaceIdentifier(pane: pane.id, mode: pane.surfaceLayout))
-                if let message = pane.message, !pane.rows.isEmpty {
-                    VStack {
-                        HStack {
-                            Text(message).lineLimit(2).help(message)
-                            Button("重试") { pane.refreshContents() }
-                        }
-                        .padding(8)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                        .padding(8)
-                        Spacer()
-                    }
-                } else if let message = pane.message {
-                    VStack(spacing: 9) {
-                        Image(systemName: pane.directory == nil ? "externaldrive.badge.exclamationmark" : "folder.badge.questionmark")
-                            .font(.system(size: 27)).foregroundStyle(.secondary)
-                        Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary).textSelection(.enabled)
-                        HStack {
-                            if pane.isRecentFiles {
-                                Button("重试") { pane.reload() }
-                            } else {
-                                Button(pane.directory == nil ? "检查连接" : "重试") { browser.library.refreshVolumes() }
-                                Button("选择位置授权…") { browser.grantLocation() }
-                            }
-                        }
-                    }.padding()
-                } else if pane.rows.isEmpty && pane.hasSearch && !pane.searching {
-                    VStack(spacing: 9) {
-                        Text("没有匹配项目").font(.headline)
-                        HStack {
-                            if pane.advancedSearch != nil {
-                                Button("调整条件…") { browser.editAdvancedSearch(in: pane) }
-                            } else if !pane.filtersCurrentItemsOnly {
-                                Button(pane.scope == .recursive ? "筛选本层" : "搜索子文件夹") {
-                                    pane.applySearch(pane.filter, scope: pane.scope == .recursive ? .current : .recursive)
-                                }
-                            }
-                            Button("清除条件") { pane.applySearch(""); browser.focus(.files) }
-                        }
-                    }.padding()
-                } else if pane.rows.isEmpty && !pane.searching {
-                    if pane.loading { ProgressView("正在读取…").controlSize(.small).allowsHitTesting(false) }
-                    else {
-                        Text(pane.isRecentFiles ? "Spotlight 中暂无最近访问的文件" : "此文件夹为空")
-                            .foregroundStyle(.secondary).allowsHitTesting(false)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack {
+            PaneFileRows(browser: browser, pane: pane)
+            PaneMessage(browser: browser, pane: pane)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// Row publication should not rebuild the pane controls or the adjacent preview.
+private struct PaneFileRows: View {
+    let browser: Browser
+    let pane: Pane
+
+    var body: some View {
+        FileSurface(browser: browser, pane: pane, entries: pane.rows, selection: pane.selection,
+                    extensions: browser.settings.extensions, checkboxes: browser.settings.checkboxes,
+                    search: pane.showsSource, sort: pane.sort, ascending: pane.ascending,
+                    visibleColumns: pane.effectiveListLayout == .slideshow ? [] : pane.visibleColumns,
+                    sortColumn: pane.sortColumn,
+                    sortsByRecentAccess: pane.sortsByRecentAccess,
+                    columnWidths: pane.columnWidths,
+                    grouping: pane.presentation.treeRows == nil ? pane.grouping : .none,
+                    renameRequest: pane.renameRequest, focusRequest: pane.focusRequest,
+                    revealSelection: pane.revealSelection, scrollRequest: pane.scrollRequest,
+                    marked: FileClipboard.shared.cutPaths,
+                    folderSizesEnabled: browser.settings.cachesFolderSizes == true,
+                    contentRevisions: pane.fileContentRevisions, attributeRevisions: pane.fileAttributeRevisions,
+                    rowsRevision: pane.rowsRevision, rowIndexes: pane.presentation.indexes,
+                    treeRows: pane.presentation.treeRows, showsHiddenFiles: browser.settings.hidden,
+                    treeUpdate: pane.presentation.treeUpdate, rowDifference: pane.presentation.rowDifference,
+                    fileIconTheme: browser.selectedFileIconTheme,
+                    fileIconThemeRevision: FileIconThemeStore.shared.revision,
+                    listLayout: pane.effectiveListLayout, thumbnailScale: pane.thumbnailScale,
+                    awaitingRows: !pane.hasRows && pane.loading && !pane.hasSearch && pane.hasDirectory)
+            .id(SurfaceIdentifier(pane: pane.id, mode: pane.surfaceLayout))
     }
 
     private struct SurfaceIdentifier: Hashable {
         var pane: UUID
         var mode: FileSurfaceLayout
+    }
+}
+
+private struct PaneMessage: View {
+    let browser: Browser
+    let pane: Pane
+
+    var body: some View {
+        if let message = pane.message, pane.hasRows {
+            VStack {
+                HStack {
+                    Text(message).lineLimit(2).help(message)
+                    Button("重试") { pane.refreshContents() }
+                }
+                .padding(8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .padding(8)
+                Spacer()
+            }
+        } else if let message = pane.message {
+            VStack(spacing: 9) {
+                Image(systemName: pane.directory == nil ? "externaldrive.badge.exclamationmark" : "folder.badge.questionmark")
+                    .font(.system(size: 27)).foregroundStyle(.secondary)
+                Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary).textSelection(.enabled)
+                HStack {
+                    if pane.isRecentFiles {
+                        Button("重试") { pane.reload() }
+                    } else {
+                        Button(pane.directory == nil ? "检查连接" : "重试") { browser.library.refreshVolumes() }
+                        Button("选择位置授权…") { browser.grantLocation() }
+                    }
+                }
+            }.padding()
+        } else if !pane.hasRows && pane.hasSearch && !pane.searching {
+            VStack(spacing: 9) {
+                Text("没有匹配项目").font(.headline)
+                HStack {
+                    if pane.advancedSearch != nil {
+                        Button("调整条件…") { browser.editAdvancedSearch(in: pane) }
+                    } else if !pane.filtersCurrentItemsOnly {
+                        Button(pane.scope == .recursive ? "筛选本层" : "搜索子文件夹") {
+                            pane.applySearch(pane.filter, scope: pane.scope == .recursive ? .current : .recursive)
+                        }
+                    }
+                    Button("清除条件") { pane.applySearch(""); browser.focus(.files) }
+                }
+            }.padding()
+        } else if !pane.hasRows && !pane.searching {
+            if pane.loading { DirectoryProgressView() }
+            else {
+                Text(pane.isRecentFiles ? "Spotlight 中暂无最近访问的文件" : "此文件夹为空")
+                    .foregroundStyle(.secondary).allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+// Avoid constructing a spinner for directories that finish in a single update.
+private struct DirectoryProgressView: View {
+    @State private var visible = false
+
+    var body: some View {
+        ZStack {
+            if visible { ProgressView("正在读取…").controlSize(.small) }
+        }
+        .allowsHitTesting(false)
+        .task {
+            do { try await Task.sleep(for: .milliseconds(150)) }
+            catch { return }
+            visible = true
+        }
     }
 }
 

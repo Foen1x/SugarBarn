@@ -55,6 +55,19 @@ struct ToolbarLayout: Codable, Equatable {
     var items: [ToolbarItem]
     private(set) var version = 3
 
+    // Include collapsed groups and overflow items. The new-folder menu also
+    // offers a new text file when that command has no button of its own.
+    var commandIDs: Set<String> {
+        var keys = Set<String>()
+        for item in items {
+            guard let key = item.key else { continue }
+            if let group = ToolbarLayoutGroup(rawValue: key) { keys.formUnion(group.keys) }
+            else { keys.insert(key) }
+        }
+        if keys.contains("folder") { keys.insert("text") }
+        return keys
+    }
+
     static let newMenuWidth: CGFloat = 28
     private static let customizeWidth: CGFloat = 55
     private static let overflowWidth: CGFloat = 67
@@ -206,39 +219,67 @@ extension Browser {
         }
     }
 
-    func toolbarCommands() -> [String: FileCommand] {
+    func toolbarCommands(for layout: ToolbarLayout? = nil) -> [String: FileCommand] {
+        var commands = currentToolbarCommands(only: layout?.commandIDs)
+        // A menu or button may outlive the selection or active pane it displayed.
+        for key in commands.keys {
+            commands[key]?.perform = { [weak self] in
+                self?.performToolbarCommand(key)
+            }
+        }
+        return commands
+    }
+
+    func performToolbarCommand(_ key: String) {
+        guard let command = currentToolbarCommands(only: [key])[key], command.enabled else { return }
+        command.perform()
+    }
+
+    private func currentToolbarCommands(only keys: Set<String>?) -> [String: FileCommand] {
         let pane = pane
-        var commands = Dictionary(uniqueKeysWithValues: searchableActions(includeContext: false).map { ($0.id, $0.command) })
-        if let remote = pane.remoteLocation {
-            commands["terminal"] = remoteTerminalCommand(at: remote)
-        } else {
-            let directory = pane.directory
-            commands["terminal"] = FileCommand(title: "在当前目录打开终端", icon: "terminal", key: "terminal",
-                                                reason: directory == nil ? "当前无可用目录" : nil,
-                                                detail: directory?.path) {
-                guard let directory else { return }
-                if let session = self.terminalSessions.last(where: { $0.remote == nil && !$0.exited && $0.directory.path == directory.path }) {
-                    self.selectTerminal(session)
-                } else {
-                    self.showTerminal(at: directory)
+        let overrides: Set<String> = ["terminal", "refresh", "currentPath", "pin"]
+        let actions = searchableActions(includeContext: false, commandIDs: keys?.subtracting(overrides))
+        var commands = Dictionary(uniqueKeysWithValues: actions.map { ($0.id, $0.command) })
+        if keys?.contains("terminal") != false {
+            if let remote = pane.remoteLocation {
+                commands["terminal"] = remoteTerminalCommand(at: remote)
+            } else {
+                let directory = pane.directory
+                commands["terminal"] = FileCommand(title: "在当前目录打开终端", icon: "terminal", key: "terminal",
+                                                    reason: directory == nil ? "当前无可用目录" : nil,
+                                                    detail: directory?.path) {
+                    guard let directory else { return }
+                    if let session = self.terminalSessions.last(where: { $0.remote == nil && !$0.exited && $0.directory.path == directory.path }) {
+                        self.selectTerminal(session)
+                    } else {
+                        self.showTerminal(at: directory)
+                    }
                 }
             }
         }
-        commands["refresh"] = FileCommand(title: "刷新", icon: "arrow.clockwise",
-                                          reason: pane.isHome ? "当前为主页" : nil) { pane.refreshContents() }
-        commands["currentPath"] = selectedPathsCommand([], directory: pane.directory)
-        commands["pin"] = FileCommand(title: "固定此目录", icon: "pin",
-                                     reason: pane.directory.map { directory in
-            library.pins.contains { $0.id == directory.path } ? "已固定" : nil
-        } ?? (pane.directory == nil ? "当前无可用目录" : nil)) {
-            if let directory = pane.directory { self.library.pin(directory) }
+        if keys?.contains("refresh") != false {
+            commands["refresh"] = FileCommand(title: "刷新", icon: "arrow.clockwise",
+                                              reason: pane.isHome ? "当前为主页" : nil) { pane.refreshContents() }
         }
-        for sort in sortCommands(pane) {
-            if let key = sort.key { commands[key] = sort }
+        if keys?.contains("currentPath") != false {
+            commands["currentPath"] = selectedPathsCommand([], directory: pane.directory)
         }
-        if commands["sort.location"] == nil {
-            commands["sort.location"] = FileCommand(title: "按所在目录排序", icon: "location",
-                                                    reason: "当前列表没有多个来源") {}
+        if keys?.contains("pin") != false {
+            commands["pin"] = FileCommand(title: "固定此目录", icon: "pin",
+                                         reason: pane.directory.map { directory in
+                library.pins.contains { $0.id == directory.path } ? "已固定" : nil
+            } ?? (pane.directory == nil ? "当前无可用目录" : nil)) {
+                if let directory = pane.directory { self.library.pin(directory) }
+            }
+        }
+        if keys == nil || keys?.contains(where: { $0.hasPrefix("sort.") }) == true {
+            for sort in sortCommands(pane) {
+                if let key = sort.key, keys?.contains(key) != false { commands[key] = sort }
+            }
+            if keys?.contains("sort.location") != false, commands["sort.location"] == nil {
+                commands["sort.location"] = FileCommand(title: "按所在目录排序", icon: "location",
+                                                        reason: "当前列表没有多个来源") {}
+            }
         }
         return commands
     }

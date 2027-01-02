@@ -17,9 +17,9 @@ final class DirectoryOutline {
         var listing: Listing?
         let pendingListing = Listing(entries: [])
         var read: Task<Void, Never>?
-        var watcher: DirectoryEvents?
+        var loadingFeedback: Task<Void, Never>?
+        var watcher: DirectoryChanges.Subscription?
         var watchSetup: Task<Void, Never>?
-        var lease: DirectoryChanges.Subscription?
         var unsorted: [FileEntry]?
         var dates: [DirectoryTreeOrder.Criterion: [String: Date]] = [:]
         var sortedBy: DirectoryTreeOrder?
@@ -27,9 +27,10 @@ final class DirectoryOutline {
         var schedule: DirectoryRefreshSchedule?
         var error: String?
         var valid = false
+        var cachedCount: Int { max(listing?.entries.count ?? 0, unsorted?.count ?? 0) }
 
         init(_ url: URL) { self.url = url }
-        deinit { read?.cancel(); watchSetup?.cancel() }
+        deinit { read?.cancel(); loadingFeedback?.cancel(); watchSetup?.cancel() }
     }
 
     @ObservationIgnored private var branches: [String: Branch] = [:]
@@ -88,7 +89,16 @@ final class DirectoryOutline {
             if !branch.valid {
                 branch.listing = nil
                 load(branch, reportError: reportError)
-            } else if foldersOnly, reader == nil, branch.sortedBy != order {
+                // Start the read before laying out a spinner. Fast local reads can
+                // publish the arrow and children in a single view update.
+                branch.loadingFeedback = Task { [weak self, weak branch] in
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    guard let self, let branch, self.branches[path] === branch,
+                          self.expanded.contains(path), self.isLoading(path) else { return }
+                    self.changed(path)
+                }
+                return
+            } else if foldersOnly, reader == nil, branch.sortedBy != order || branch.listing == nil {
                 sortBranch(branch)
             }
         } else {
@@ -124,7 +134,6 @@ final class DirectoryOutline {
             branch.watcher = nil
             branch.watchSetup?.cancel()
             branch.watchSetup = nil
-            branch.lease = nil
             branch.schedule?.cancel()
             branch.schedule = nil
             branch.root = nil
@@ -169,19 +178,23 @@ final class DirectoryOutline {
     }
 
     private func trimCache() {
-        var count = closed.reduce(0) { $0 + (branches[$1]?.listing?.entries.count ?? 0) }
+        var count = closed.reduce(0) { $0 + (branches[$1]?.cachedCount ?? 0) }
         while closed.count > 24 || count > 20_000 {
             let path = closed.removeFirst()
-            count -= branches.removeValue(forKey: path)?.listing?.entries.count ?? 0
+            count -= branches.removeValue(forKey: path)?.cachedCount ?? 0
         }
     }
 
     private func cancelRead(_ branch: Branch) {
+        branch.loadingFeedback?.cancel()
+        branch.loadingFeedback = nil
         branch.read?.cancel()
         branch.read = nil
     }
 
     private func changed(_ path: String) {
+        branches[path]?.loadingFeedback?.cancel()
+        branches[path]?.loadingFeedback = nil
         changedPath = path
         revision += 1
         didChange?(path)
@@ -225,29 +238,24 @@ final class DirectoryOutline {
             guard let self, let branch, self.expanded.contains(branch.url.path) else { return }
             if !change.roots.isEmpty {
                 branch.watcher = nil
-                branch.lease = nil
                 self.watch(branch)
             }
             self.load(branch)
         })
         branch.schedule = schedule
-        branch.watcher = DirectoryEvents(root: root) { [weak self, weak branch, weak schedule] events in
-            Task { @MainActor in
-                guard let self, let branch, let schedule, branch.schedule === schedule, branch.watcher != nil,
-                      self.branches[branch.url.path] === branch else { return }
-                let relevant = events.filter { event in
-                    guard self.foldersOnly, !event.needsRescan else { return true }
-                    return !event.isFile || self.foldersSortByDate
-                }
-                let eventChange = DirectoryChange(events: relevant, root: root)
-                if self.foldersOnly { DirectoryDisclosure.invalidate(eventChange) }
-                let change = eventChange.matching(root, recursive: self.foldersOnly && self.foldersSortByDate)
-                guard !change.paths.isEmpty || !change.roots.isEmpty else { return }
-                DirectoryListingStore.shared.invalidate(change)
-                self.invalidate(branch, change: change)
+        branch.watcher = DirectoryListingStore.shared.watching(root) { [weak self, weak branch, weak schedule] events in
+            guard let self, let branch, let schedule, branch.schedule === schedule, branch.watcher != nil,
+                  self.branches[branch.url.path] === branch else { return }
+            let relevant = events.filter { event in
+                guard self.foldersOnly, !event.needsRescan else { return true }
+                return !event.isFile || self.foldersSortByDate
             }
+            let eventChange = DirectoryChange(events: relevant, root: root)
+            if self.foldersOnly { DirectoryDisclosure.invalidate(eventChange) }
+            let change = eventChange.matching(root, recursive: self.foldersOnly && self.foldersSortByDate)
+            guard !change.paths.isEmpty || !change.roots.isEmpty else { return }
+            self.invalidate(branch, change: change)
         }
-        if branch.watcher != nil { branch.lease = DirectoryListingStore.shared.watching(root) }
     }
 
     private func load(_ branch: Branch, reportError: Bool = false, force: Bool = false) {
@@ -286,6 +294,9 @@ final class DirectoryOutline {
                 branch.valid = branch.watcher != nil && branch.schedule?.hasPending != true
                 if self.foldersOnly, reader == nil {
                     branch.unsorted = entries
+                    // A collapse can cancel sorting after a refresh has replaced
+                    // the input. Never reuse the previous listing as sorted.
+                    branch.sortedBy = nil
                     self.sortBranch(branch)
                 } else if branch.listing.map({ Set($0.entries) }) != Set(entries) {
                     branch.listing = Listing(entries: entries)

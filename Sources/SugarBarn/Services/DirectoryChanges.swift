@@ -68,7 +68,28 @@ struct DirectoryChange: Sendable {
         }
     }
 
+    init(batchRename: BatchRenameResult) {
+        self.init(immediate: true)
+        let records = batchRename.undoRecords
+        let destinations = batchRename.resultingURLs(for: records.map(\.original))
+        for (record, destination) in zip(records, destinations) {
+            recordRename(from: record.original, to: destination, identity: record.identity)
+        }
+    }
+
+    var renamedFolders: [URL: URL] { renames.filter { $0.key.hasDirectoryPath } }
+
     var isEmpty: Bool { !manual && paths.isEmpty && roots.isEmpty && flush.isEmpty && remoteParentsByConnection.isEmpty && applications.isEmpty }
+
+    mutating func recordRename(from old: URL, to new: URL, identity: FileIdentity) {
+        // The destination may already have moved again by the time observers receive this change.
+        let source = URL(fileURLWithPath: old.path, isDirectory: identity.directory)
+        let target = URL(fileURLWithPath: new.path, isDirectory: identity.directory)
+        renames[source] = target
+        for url in [old, new] {
+            paths[URL(fileURLWithPath: url.path, isDirectory: false), default: []].formUnion([.content, .structure])
+        }
+    }
 
     mutating func merge(_ other: Self) {
         for (url, effect) in other.paths { paths[url, default: []].formUnion(effect) }
@@ -155,7 +176,7 @@ final class DirectoryChanges {
             let parts = url.pathComponents
             for root in aliases where parts.starts(with: root.display.pathComponents) {
                 return parts.dropFirst(root.display.pathComponents.count).reduce(root.physical) {
-                    $0.appendingPathComponent($1, isDirectory: false)
+                    $0.appendingPathComponent($1, isDirectory: url.hasDirectoryPath)
                 }
             }
             return url
@@ -165,7 +186,6 @@ final class DirectoryChanges {
         routed.roots.formUnion(change.roots.map(physical))
         routed.flush.formUnion(change.flush.map(physical))
         for (old, new) in change.renames { routed.renames[physical(old)] = physical(new) }
-        DirectoryDisclosure.invalidate(routed)
         for (id, receive) in observers where !receive(routed) { observers[id] = nil }
     }
 }

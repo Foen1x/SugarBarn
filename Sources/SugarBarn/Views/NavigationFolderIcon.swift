@@ -13,7 +13,7 @@ struct NavigationFolderIcon: View {
     var body: some View {
         let _ = FileIconThemeStore.shared.revision
         let light = colorScheme == .light
-        let specific = personalized ? IconCache.navigationFolder(path: url.path, aliases: aliases, theme: fileTheme, light: light) : nil
+        let specific = personalized ? IconCache.navigationFolder(path: url.path, aliases: Self.aliases(for: symbol), theme: fileTheme, light: light) : nil
         let image = specific ?? IconCache.genericFolder(theme: fileTheme, light: light)
         Image(nsImage: image)
             .resizable()
@@ -32,7 +32,7 @@ struct NavigationFolderIcon: View {
             .accessibilityHidden(true)
     }
 
-    private var aliases: [String] {
+    static func aliases(for symbol: String?) -> [String] {
         switch symbol {
         case "house": ["home", "user", "users"]
         case "desktopcomputer": ["desktop"]

@@ -63,8 +63,12 @@ struct FileIconAssociations: Decodable {
 
     private func qualifiedAsset(_ components: [Substring], in names: [String: String]) -> String? {
         guard components.count > 1 else { return nil }
-        for offset in components.indices.dropLast() {
-            if let icon = names[components[offset...].joined(separator: "/")] { return icon }
+        // Test qualified names from longest to shortest without joining the
+        // same components again for every ancestor of every visible file.
+        var suffix = components.joined(separator: "/")[...]
+        while let slash = suffix.firstIndex(of: "/") {
+            if let icon = names[String(suffix)] { return icon }
+            suffix = suffix[suffix.index(after: slash)...]
         }
         return nil
     }
@@ -94,7 +98,7 @@ enum IconCache {
         if entry.isPackage || entry.isAlias || entry.isLink {
             return cached("path:" + entry.id) { NSWorkspace.shared.icon(forFile: entry.url.path) }
         }
-        return icon(path: entry.url.path, directory: entry.browsable, contentType: entry.contentType, theme: theme, light: light)
+        return icon(path: entry.id, directory: entry.browsable, contentType: entry.contentType, theme: theme, light: light)
     }
 
     static func icon(path: String, directory: Bool, contentType: UTType? = nil,

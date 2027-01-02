@@ -107,12 +107,10 @@ struct BatchRenameSheet: View {
                 let outcome = try await FileWorker.run { BatchRename.apply(rows) }
                 if !outcome.undoRecords.isEmpty {
                     browser.operations.undoAction = UndoAction(title: "撤销批量重命名", records: outcome.undoRecords)
-                    let movedFolders = outcome.undoRecords.filter(\.identity.directory).map { ($0.original, $0.current) }
-                    browser.library.followMovedQuickAccessFolders(movedFolders)
+                    let change = DirectoryChange(batchRename: outcome)
+                    browser.library.followMovedQuickAccessFolders(change.renamedFolders.map { ($0.key, $0.value) })
                     if pane.currentHistoryLocation == origin { pane.select(paths: outcome.resultingPaths(for: rows.map(\.source))) }
                     browser.operations.notice = OperationNotice(title: "已重命名 \(outcome.undoRecords.count) 项")
-                    var change = DirectoryChange(paths: outcome.undoRecords.flatMap { [$0.original, $0.current] }, immediate: true)
-                    for record in outcome.undoRecords { change.renames[record.original] = record.current }
                     DirectoryChanges.shared.submit(change)
                 }
                 if outcome.failures.isEmpty { dismiss() }

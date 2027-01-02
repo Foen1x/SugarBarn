@@ -177,9 +177,7 @@ struct NavigationBar: View {
                 } else if let path {
                     ForEach(Array(browser.breadcrumbSegments(path).enumerated()), id: \.offset) { index, url in
                         if index > 0 { Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.secondary) }
-                        Button(index == 0 ? "/" : url.lastPathComponent) { browser.go(url) }
-                            .buttonStyle(AppButtonStyle.plain).help(url.path)
-                            .modifier(KeyboardContextMenu { browser.configuredMenu(.breadcrumb, defaults: browser.breadcrumbMenu(url)) })
+                        Breadcrumb(browser: browser, url: url, root: index == 0)
                     }
                 } else { Text("无可用目录").foregroundStyle(.secondary) }
             }
@@ -212,6 +210,18 @@ struct NavigationBar: View {
                 browser.goHistory(entry.0)
             }
         }).frame(width: 25, height: 26)
+    }
+}
+
+private struct Breadcrumb: View {
+    let browser: Browser
+    let url: URL
+    let root: Bool
+
+    var body: some View {
+        Button(root ? "/" : url.lastPathComponent) { browser.go(url) }
+            .buttonStyle(AppButtonStyle.plain).help(url.path)
+            .modifier(KeyboardContextMenu { browser.configuredMenu(.breadcrumb, defaults: browser.breadcrumbMenu(url)) })
     }
 }
 
@@ -452,102 +462,95 @@ private struct AddressField: NSViewRepresentable {
     }
 }
 
-private struct ToolbarContentIdentity: Hashable {
-    let pane: UUID
-    let selection: Set<String>
-    let remoteSelection: Set<RemotePath>
-    let directory: URL?
-    let commands: [[String]]
-}
-
 struct CommandBar: View {
     let browser: Browser
 
     var body: some View {
-        let commands = browser.toolbarCommands()
-        let pane = browser.pane
-        let identity = ToolbarContentIdentity(
-            pane: pane.id, selection: pane.selection, remoteSelection: pane.remoteSelection, directory: pane.directory,
-            commands: commands.keys.sorted().compactMap { key in
-                commands[key].map { [key, $0.title, $0.reason ?? "", $0.detail ?? "", $0.hint, $0.icon, String($0.selected)] }
-            }
-        )
         let stored = browser.library.effectiveToolbar(workspaceID: browser.workspaceID)
         let layout = ToolbarLayout(style: stored.style, items: stored.items.filter {
-            $0.kind != .command || ($0.key.flatMap { commands[$0] } != nil)
-                || ($0.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) != nil)
+            $0.kind != .command || ($0.key.map(ToolbarLayout.catalog.contains) ?? false)
         })
         GeometryReader { geometry in
-            let fitted = layout.fitted(to: geometry.size.width, split: browser.tab.split)
-            HStack(spacing: 4) {
-                ForEach(fitted.visible) { item in
-                    switch item.kind {
-                    case .command:
-                        if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
-                            ToolbarLayoutButtons(group: group, style: layout.style, commands: commands)
-                        } else if let key = item.key, let command = commands[key] {
-                            let width = layout.width(of: item)
-                            if key == "folder", let text = commands["text"] {
-                                HStack(spacing: 0) {
-                                    tool(item, command: command, width: width - ToolbarLayout.newMenuWidth)
-                                    newOptions([command, text])
-                                }
-                            } else {
-                                tool(item, command: command, width: width)
-                            }
-                        }
-                    case .separator:
-                        Divider().opacity(0.5).frame(height: 24)
-                            .frame(width: layout.width(of: item, compressed: fitted.compressed))
-                    case .flexibleSpace:
-                        Spacer(minLength: layout.width(of: item, compressed: fitted.compressed))
-                    }
-                }
-                if !fitted.overflow.isEmpty {
-                    ToolbarMenuButton(title: "更多", icon: "ellipsis.circle", width: 44, help: "更多工具栏命令") {
-                        let menu = NSMenu()
-                        menu.autoenablesItems = false
-                        let hasText = fitted.overflow.contains { $0.key == "text" }
-                        for item in fitted.overflow {
-                            if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
-                                let heading = NSMenuItem(title: group.name, action: nil, keyEquivalent: "")
-                                heading.isEnabled = false
-                                menu.addItem(heading)
-                                for key in group.keys {
-                                    if let command = commands[key] { menu.addItem(ActionMenuItem(command)) }
-                                }
-                            } else if let key = item.key, let command = commands[key] {
-                                menu.addItem(ActionMenuItem(command))
-                                if key == "folder", !hasText, let text = commands["text"] {
-                                    menu.addItem(ActionMenuItem(text))
-                                }
-                            } else if item.kind == .separator {
-                                menu.addItem(.separator())
-                            }
-                        }
-                        return menu
-                    }
-                }
-                Spacer(minLength: 0)
-                Button {
-                    browser.showingToolbarEditor = true
-                } label: {
-                    ToolbarButtonLabel(title: "自定义", icon: "slider.horizontal.3", width: 44)
-                        .modifier(ToolbarHover())
-                }
-                .buttonStyle(AppButtonStyle.plain)
-                .accessibilityLabel("自定工具栏").help("自定工具栏")
-            }
-            .id(identity)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .contextMenu {
-                Button("自定工具栏…", systemImage: "slider.horizontal.3") { browser.showingToolbarEditor = true }
-                    .labelStyle(.titleAndIcon)
-            }
+            ToolbarControls(browser: browser, layout: layout,
+                            fitted: layout.fitted(to: geometry.size.width, split: browser.tab.split))
         }
         .frame(height: 46)
         .padding(.horizontal, 9)
+    }
+}
+
+private struct ToolbarControls: View {
+    let browser: Browser
+    let layout: ToolbarLayout
+    let fitted: (visible: [ToolbarItem], overflow: [ToolbarItem], compressed: Bool)
+
+    var body: some View {
+        let commands = browser.toolbarCommands(for: layout)
+        HStack(spacing: 4) {
+            ForEach(fitted.visible) { item in
+                switch item.kind {
+                case .command:
+                    if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
+                        ToolbarLayoutButtons(group: group, style: layout.style, commands: commands, browser: browser)
+                    } else if let key = item.key, let command = commands[key] {
+                        let width = layout.width(of: item)
+                        if key == "folder", let text = commands["text"] {
+                            HStack(spacing: 0) {
+                                tool(item, command: command, width: width - ToolbarLayout.newMenuWidth)
+                                newOptions([command, text])
+                            }
+                        } else {
+                            tool(item, command: command, width: width)
+                        }
+                    }
+                case .separator:
+                    Divider().opacity(0.5).frame(height: 24)
+                        .frame(width: layout.width(of: item, compressed: fitted.compressed))
+                case .flexibleSpace:
+                    Spacer(minLength: layout.width(of: item, compressed: fitted.compressed))
+                }
+            }
+            if !fitted.overflow.isEmpty {
+                ToolbarMenuButton(title: "更多", icon: "ellipsis.circle", width: 44, help: "更多工具栏命令") {
+                    let menu = NSMenu()
+                    menu.autoenablesItems = false
+                    let hasText = fitted.overflow.contains { $0.key == "text" }
+                    for item in fitted.overflow {
+                        if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
+                            let heading = NSMenuItem(title: group.name, action: nil, keyEquivalent: "")
+                            heading.isEnabled = false
+                            menu.addItem(heading)
+                            for key in group.keys {
+                                if let command = commands[key] { menu.addItem(ActionMenuItem(command)) }
+                            }
+                        } else if let key = item.key, let command = commands[key] {
+                            menu.addItem(ActionMenuItem(command))
+                            if key == "folder", !hasText, let text = commands["text"] {
+                                menu.addItem(ActionMenuItem(text))
+                            }
+                        } else if item.kind == .separator {
+                            menu.addItem(.separator())
+                        }
+                    }
+                    return menu
+                }
+            }
+            Spacer(minLength: 0)
+            Button {
+                browser.showingToolbarEditor = true
+            } label: {
+                ToolbarButtonLabel(title: "自定义", icon: "slider.horizontal.3", width: 44)
+                    .modifier(ToolbarHover())
+            }
+            .buttonStyle(AppButtonStyle.plain)
+            .accessibilityLabel("自定工具栏").help("自定工具栏")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("自定工具栏…", systemImage: "slider.horizontal.3") { browser.showingToolbarEditor = true }
+                .labelStyle(.titleAndIcon)
+        }
     }
 
     private func newOptions(_ commands: [FileCommand]) -> some View {
@@ -563,16 +566,38 @@ struct CommandBar: View {
         let description = [command.title, command.detail, command.reason, shortcut]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
 
-        return Button(action: command.perform) {
+        return ToolbarActionButton(browser: browser, key: item.key, title: title, icon: icon, width: width,
+                                   enabled: command.enabled, selected: command.selected,
+                                   label: command.title, help: description)
+    }
+}
+
+// A directory change creates new command closures. Give SwiftUI only the
+// values each button displays, and resolve its target at the time of the click.
+private struct ToolbarActionButton: View {
+    let browser: Browser?
+    let key: String?
+    let title: String
+    let icon: String
+    let width: CGFloat
+    let enabled: Bool
+    let selected: Bool
+    let label: String
+    let help: String
+
+    var body: some View {
+        Button {
+            if let key { browser?.performToolbarCommand(key) }
+        } label: {
             ToolbarButtonLabel(title: title, icon: icon, width: width)
-                .modifier(ToolbarHover(selected: command.selected))
+                .modifier(ToolbarHover(selected: selected))
         }
         .buttonStyle(AppButtonStyle.plain)
-        .disabled(!command.enabled)
-        .opacity(command.enabled ? 1 : 0.52)
-        .accessibilityLabel(command.title)
-        .accessibilityAddTraits(command.selected ? .isSelected : [])
-        .help(description)
+        .disabled(browser == nil || !enabled)
+        .opacity(enabled ? 1 : 0.52)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(help)
     }
 }
 
@@ -580,7 +605,7 @@ struct ToolbarLayoutButtons: View {
     let group: ToolbarLayoutGroup
     let style: ToolbarLayout.Style
     let commands: [String: FileCommand]
-    var preview = false
+    var browser: Browser?
 
     var body: some View {
         HStack(spacing: ToolbarLayoutGroup.spacing) {
@@ -595,16 +620,11 @@ struct ToolbarLayoutButtons: View {
                 let command = commands[key]
                 let title = toolbarButtonTitle(key, commandTitle: command?.title ?? toolbarCommandName(key))
                 let enabled = command?.enabled ?? true
-                Button { command?.perform() } label: {
-                    ToolbarButtonLabel(title: title, icon: toolbarCommandIcon(key), width: group.buttonWidth(for: key, style: style))
-                        .modifier(ToolbarHover(selected: command?.selected == true))
-                }
-                .buttonStyle(AppButtonStyle.plain)
-                .disabled(preview || !enabled)
-                .opacity(enabled ? 1 : 0.52)
-                .accessibilityLabel(group.name + " · " + title)
-                .accessibilityAddTraits(command?.selected == true ? .isSelected : [])
-                .help([group.name + " · " + title, command?.reason, command?.hint].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
+                let label = group.name + " · " + title
+                let hint = [label, command?.reason, command?.hint].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+                ToolbarActionButton(browser: browser, key: key, title: title, icon: toolbarCommandIcon(key),
+                                    width: group.buttonWidth(for: key, style: style), enabled: enabled,
+                                    selected: command?.selected == true, label: label, help: hint)
             }
         }
         .frame(width: group.width(style: style))

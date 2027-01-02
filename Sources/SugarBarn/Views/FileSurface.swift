@@ -102,26 +102,73 @@ final class FileTableRow: NSTableRowView {
 private final class FileNameCell: NSTableCellView {
     static let iconSide: CGFloat = 17
 
-    let disclosure = FileDisclosureButton()
     var indentation: NSLayoutConstraint?
     var cloudTask: Task<Void, Never>?
-    private lazy var disclosurePresence: DirectoryDisclosure = {
-        let presence = DirectoryDisclosure()
-        presence.didChange = { [weak self] canExpand in self?.disclosure.isHidden = !canExpand }
-        return presence
-    }()
-    var disclosureRequest: DirectoryDisclosure.Request? {
-        didSet { disclosurePresence.observe(window == nil ? nil : disclosureRequest) }
+    private var groupLabel: NSTextField?
+    private var disclosure: FileDisclosureButton?
+    private var disclosurePresence: DirectoryDisclosure?
+    private var disclosureRequest: DirectoryDisclosure.Request?
+
+    func setGroup(_ title: String?) {
+        guard let title else { groupLabel?.isHidden = true; return }
+        if groupLabel == nil {
+            let label = NSTextField(labelWithString: "")
+            label.font = .systemFont(ofSize: 10, weight: .semibold)
+            label.textColor = .secondaryLabelColor
+            label.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+                label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+                label.topAnchor.constraint(equalTo: topAnchor, constant: 2)
+            ])
+            groupLabel = label
+        }
+        groupLabel?.stringValue = title
+        groupLabel?.isHidden = false
+    }
+
+    func setDisclosure(_ request: DirectoryDisclosure.Request?, target: AnyObject, action: Selector) -> NSButton? {
+        guard let request, let icon = imageView else {
+            if disclosureRequest != nil {
+                disclosureRequest = nil
+                disclosurePresence?.observe(nil)
+                disclosure?.isHidden = true
+            }
+            return nil
+        }
+        if disclosure == nil {
+            let button = FileDisclosureButton()
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.isBordered = false
+            button.bezelStyle = .disclosure
+            button.isHidden = true
+            addSubview(button)
+            NSLayoutConstraint.activate([
+                button.trailingAnchor.constraint(equalTo: icon.leadingAnchor, constant: -2),
+                button.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+                button.widthAnchor.constraint(equalToConstant: Self.iconSide),
+                button.heightAnchor.constraint(equalTo: button.widthAnchor)
+            ])
+            disclosure = button
+            disclosurePresence = DirectoryDisclosure()
+            disclosurePresence?.didChange = { [weak button] canExpand in button?.isHidden = !canExpand }
+        }
+        disclosure?.target = target
+        disclosure?.action = action
+        disclosureRequest = request
+        disclosurePresence?.observe(window == nil ? nil : request)
+        return disclosure
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        disclosurePresence.observe(window == nil ? nil : disclosureRequest)
+        disclosurePresence?.observe(window == nil ? nil : disclosureRequest)
         if window == nil { cloudTask?.cancel(); cloudTask = nil }
     }
 }
 
-private final class FileDisclosureButton: NSButton {
+final class FileDisclosureButton: NSButton {
     private var hoverArea: NSTrackingArea?
     private var hovering = false {
         didSet { if oldValue != hovering { needsDisplay = true } }
@@ -228,18 +275,49 @@ class IconItem: NSCollectionViewItem {
     var reference: String?
     var request: QLThumbnailGenerator.Request?
     var showingThumbnail = false
+    var displayedStatus: CloudFileStatus?
     var cloudTask: Task<Void, Never>?
     let name = NSTextField(wrappingLabelWithString: "")
-    let location = NSTextField(labelWithString: "")
     let icon = NSImageView()
-    let check = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private(set) var check: NSButton?
+    private var location: NSTextField?
+    private var iconSide: CGFloat = 50
     var compact: Bool { false }
-    private var iconWidth: NSLayoutConstraint!
-    private var iconHeight: NSLayoutConstraint!
-    private var compactIconLeading: NSLayoutConstraint?
+
+    // Flow layout already supplies a fixed item size. Keep the label and icon
+    // inside it without rebuilding a constraint graph on every directory swap.
+    private final class Content: NSView {
+        weak var item: IconItem?
+        override var isFlipped: Bool { true }
+
+        override func layout() {
+            super.layout()
+            guard let item else { return }
+            let check = item.check
+            if item.compact {
+                check?.frame = NSRect(x: 4, y: bounds.midY - 9, width: 18, height: 18)
+                let x: CGFloat = check?.isHidden == false ? 24 : 6
+                item.icon.frame = NSRect(x: x, y: bounds.midY - 8, width: 16, height: 16)
+                item.name.frame = NSRect(x: x + 21, y: bounds.midY - 8,
+                                         width: max(0, bounds.width - x - 25), height: 16)
+            } else {
+                let side = item.iconSide
+                item.icon.frame = NSRect(x: floor((bounds.width - side) / 2), y: 8, width: side, height: side)
+                check?.frame = NSRect(x: 4, y: 4, width: 18, height: 18)
+                let width = max(0, bounds.width - 6)
+                let top = side + 13
+                let extra: CGFloat = item.location?.isHidden == false ? 15 : 0
+                let height = min(32, max(0, bounds.height - top - extra))
+                item.name.frame = NSRect(x: 3, y: top, width: width, height: height)
+                item.location?.frame = NSRect(x: 3, y: top + height + 2, width: width, height: 13)
+            }
+        }
+    }
 
     override func loadView() {
-        view = NSView()
+        let content = Content()
+        content.item = self
+        view = content
         imageView = icon
         textField = name
         view.wantsLayer = true
@@ -248,64 +326,56 @@ class IconItem: NSCollectionViewItem {
         name.font = .systemFont(ofSize: 12)
         name.maximumNumberOfLines = compact ? 1 : 2
         name.lineBreakMode = .byTruncatingTail
-        location.alignment = .center
-        location.font = .systemFont(ofSize: 10)
-        location.textColor = .secondaryLabelColor
-        location.lineBreakMode = .byTruncatingMiddle
         icon.imageScaling = .scaleProportionallyUpOrDown
-        for child in [icon, name, location, check] { view.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false }
-        iconWidth = icon.widthAnchor.constraint(equalToConstant: compact ? 16 : 50)
-        iconHeight = icon.heightAnchor.constraint(equalToConstant: compact ? 16 : 50)
-        NSLayoutConstraint.activate([iconWidth, iconHeight])
-        if compact {
-            let leading = icon.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6)
-            compactIconLeading = leading
-            NSLayoutConstraint.activate([
-                check.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
-                check.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-                leading,
-                icon.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-                name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5),
-                name.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
-                name.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-                location.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-                location.topAnchor.constraint(equalTo: name.bottomAnchor),
-                location.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4)
-            ])
-        } else {
-            NSLayoutConstraint.activate([
-                icon.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-                icon.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-                name.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 5),
-                name.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 3),
-                name.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -3),
-                location.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 2),
-                location.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-                location.trailingAnchor.constraint(equalTo: name.trailingAnchor),
-                check.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
-                check.topAnchor.constraint(equalTo: view.topAnchor, constant: 4)
-            ])
-        }
+        view.addSubview(icon)
+        view.addSubview(name)
     }
 
     func setIconSize(_ size: CGFloat) {
+        guard !compact, iconSide != size else { return }
+        iconSide = size
+        view.needsLayout = true
+    }
+
+    func setLocation(_ detail: String) {
         guard !compact else { return }
-        iconWidth.constant = size
-        iconHeight.constant = size
+        if location == nil, !detail.isEmpty {
+            let field = NSTextField(labelWithString: "")
+            field.alignment = .center
+            field.font = .systemFont(ofSize: 10)
+            field.textColor = .secondaryLabelColor
+            field.lineBreakMode = .byTruncatingMiddle
+            view.addSubview(field)
+            location = field
+        }
+        guard let location, location.stringValue != detail else { return }
+        location.stringValue = detail
+        location.isHidden = detail.isEmpty
+        view.needsLayout = true
     }
 
     func setCheckboxVisible(_ visible: Bool) {
-        check.isHidden = !visible
-        compactIconLeading?.constant = visible ? 24 : 6
+        if visible, check == nil {
+            let button = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+            view.addSubview(button)
+            check = button
+            view.needsLayout = true
+        }
+        if let check, check.isHidden == visible {
+            check.isHidden = !visible
+            view.needsLayout = true
+        }
     }
 
-    override var isSelected: Bool { didSet { paint() } }
+    override var isSelected: Bool {
+        didSet { if oldValue != isSelected { paint() } }
+    }
 
     func paint() {
         guard isViewLoaded else { return }
         let highlight = theme.palette?.selection ?? NSColor.controlAccentColor.withAlphaComponent(0.22)
-        view.layer?.backgroundColor = isSelected ? highlight.cgColor : NSColor.clear.cgColor
-        check.state = isSelected ? .on : .off
+        view.layer?.backgroundColor = isSelected ? highlight.cgColor : nil
+        check?.state = isSelected ? .on : .off
     }
 
     override func prepareForReuse() {
@@ -313,6 +383,7 @@ class IconItem: NSCollectionViewItem {
         cloudTask?.cancel()
         cloudTask = nil
         reference = nil
+        request = nil
         showingThumbnail = false
     }
 }
@@ -374,6 +445,7 @@ struct FileSurface: NSViewRepresentable {
     var fileIconThemeRevision = 0
     var listLayout: FileListLayout = .details
     var thumbnailScale: ThumbnailScale = .two
+    var awaitingRows = false
 
     private func cloudRevision(_ entry: FileEntry) -> Int {
         contentRevisions[entry.id, default: 0] &+ attributeRevisions[entry.id, default: 0]
@@ -420,6 +492,7 @@ struct FileSurface: NSViewRepresentable {
             let scale: CGFloat
             let revision: Int
             let generation: Int
+            let row: Int
         }
         private static let thumbnailCache: NSCache<NSString, NSImage> = {
             let cache = NSCache<NSString, NSImage>()
@@ -430,12 +503,15 @@ struct FileSurface: NSViewRepresentable {
         private var activeThumbnails: [ObjectIdentifier: QLThumbnailGenerator.Request] = [:]
         private var deferredSurface: FileSurface?
         private var gridUpdating = false
+        private var waitingForListing = false
+        private var restoreFileFocus = false
         private var metadataRequests: Set<String> = []
         private var metadataCancellation = CancellationFlag()
         private var groupHeaders: [Int: String] = [:]
         private var sectionStarts = [0]
-        private var gridPaths: [IndexPath] = []
+        private var groupedGridPaths: [IndexPath] = []
         private var syncing = false
+        private var firstDisplayedRevision = -1
         private let mode: FileSurfaceLayout
         private var editing: (entry: FileEntry, reference: FileReference)?
         private var canceledEdit = false
@@ -550,7 +626,7 @@ struct FileSurface: NSViewRepresentable {
             offsetObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
                 object: scroll.contentView, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
-                        guard let self, !self.syncing, !self.rows.isEmpty, let scroll = self.scroll else { return }
+                        guard let self, !self.syncing, !self.waitingForListing, !self.rows.isEmpty, let scroll = self.scroll else { return }
                         self.source.pane.offsets[self.mode] = scroll.contentView.bounds.origin
                         if let table = self.table, self.source.folderSizesEnabled {
                             let range = table.rows(in: table.visibleRect)
@@ -569,9 +645,7 @@ struct FileSurface: NSViewRepresentable {
             cancelCloudQueries()
             FolderSizeCache.shared.removeObserver(self)
             metadataCancellation.cancel()
-            for request in activeThumbnails.values { QLThumbnailGenerator.shared.cancel(request) }
-            activeThumbnails = [:]
-            pendingThumbnails = [:]
+            cancelThumbnails()
             deferredSurface = nil
             if rightClick?.references != nil { source.browser.cancelStackDrag() }
             scroll = nil
@@ -582,6 +656,33 @@ struct FileSurface: NSViewRepresentable {
                 deferredSurface = next
                 return
             }
+            // A navigation can publish an empty model while the directory is in
+            // flight. Keep the old cells inaccessible and reuse them on arrival.
+            if next.awaitingRows, next.entries.isEmpty, requestedOffset != next.scrollRequest {
+                deferredSurface = nil
+                guard !waitingForListing else { return }
+                waitingForListing = true
+                // Otherwise AppKit walks the key view loop as it hides the
+                // current first responder. Restore focus only if it is still ours.
+                if let window = scroll?.window, let view = responder, window.firstResponder === view {
+                    restoreFileFocus = window.makeFirstResponder(nil)
+                }
+                scroll?.isHidden = true
+                cancelRenameClick()
+                endType(focus: false)
+                cancelCloudQueries()
+                cancelThumbnails()
+                FolderSizeCache.shared.removeObserver(self)
+                DirectoryMetrics.event("Await Directory Rows")
+                return
+            }
+            let resuming = waitingForListing
+            if resuming {
+                scroll?.isHidden = false
+                waitingForListing = false
+            }
+            let surfaceStage = DirectoryMetrics.begin("Apply Surface", count: next.entries.count)
+            defer { DirectoryMetrics.end("Apply Surface", surfaceStage) }
             deferredSurface = nil
             let initial = requestedFocus == -1
             let sizeChanged = source.listLayout == .thumbnails && source.thumbnailScale != next.thumbnailScale
@@ -627,11 +728,6 @@ struct FileSurface: NSViewRepresentable {
                         NSSize(width: next.listLayout == .list ? 85 : 10, height: 24)
                 }
             }
-            if sizeChanged {
-                for request in activeThumbnails.values { QLThumbnailGenerator.shared.cancel(request) }
-                activeThumbnails.removeAll()
-                pendingThumbnails.removeAll()
-            }
             if sizeChanged || old.search != next.search, let layout = grid?.collectionViewLayout as? NSCollectionViewFlowLayout {
                 layout.itemSize = gridItemSize(for: next)
                 layout.invalidateLayout()
@@ -639,12 +735,15 @@ struct FileSurface: NSViewRepresentable {
             if changed, editing == nil {
                 if let table {
                     if initial || appearanceChanged || columnsChanged || refreshSizes || refreshMetadata ||
-                        !(applyTreeUpdate(to: table, from: old, to: next) || applyTableDifference(table, from: old, to: next)) {
+                        !(applyTreeUpdate(to: table, from: old, to: next) ||
+                          applyTableDifference(table, from: old, to: next) ||
+                          replaceTableDirectory(table, from: old, to: next)) {
                         DirectoryMetrics.event("Table Reload", count: rows.count)
                         table.reloadData()
                     }
                 }
                 if let grid, initial || appearanceChanged || sizeChanged || !applyGridDifference(grid, from: old, to: next) {
+                    cancelThumbnails()
                     DirectoryMetrics.event("Grid Reload", count: rows.count)
                     grid.reloadData()
                 }
@@ -683,19 +782,25 @@ struct FileSurface: NSViewRepresentable {
                     }
                 }
                 if let grid {
-                    let set = Set(indexes.compactMap { gridPaths.indices.contains($0) ? gridPaths[$0] : nil })
+                    let set = Set(indexes.compactMap { gridPath(for: $0) })
                     if grid.selectionIndexPaths != set { grid.selectionIndexPaths = set }
-                    for case let item as IconItem in grid.visibleItems() {
-                        item.theme = next.theme
-                        item.paint()
+                    if old.theme != next.theme {
+                        for case let item as IconItem in grid.visibleItems() {
+                            item.theme = next.theme
+                            item.paint()
+                        }
                     }
                 }
             }
             if let anchor { restore(anchor) }
-            let visibleCount = indexes.count
-            table?.tableColumn(withIdentifier: .init("check"))?.title = visibleCount == 0 ? "☐" : visibleCount == rows.count ? "☑" : "⊟"
-            table?.tableColumn(withIdentifier: .init("check"))?.headerToolTip = "选择可见项目 · \(visibleCount)/\(rows.count)"
-            if selectionChanged { checkedHeader?.needsDisplay = true }
+            if next.checkboxes, selectionChanged, let column = table?.tableColumn(withIdentifier: .init("check")) {
+                let visibleCount = indexes.count
+                let title = visibleCount == 0 ? "☐" : visibleCount == rows.count ? "☑" : "⊟"
+                let hint = "选择可见项目 · \(visibleCount)/\(rows.count)"
+                if column.title != title { column.title = title }
+                if column.headerToolTip != hint { column.headerToolTip = hint }
+                checkedHeader?.needsDisplay = true
+            }
             if old.sort != next.sort || old.sortColumn != next.sortColumn || old.ascending != next.ascending ||
                 old.sortsByRecentAccess != next.sortsByRecentAccess || initial {
                 let column = next.sortColumn ?? DetailColumn.allCases.first { $0.directorySort == next.sort }
@@ -713,7 +818,7 @@ struct FileSurface: NSViewRepresentable {
                 if let scroll {
                     let selectedRow = initial ? indexes.first : nil
                     DispatchQueue.main.async { [weak self, weak scroll] in
-                        guard let self, let scroll, self.scroll === scroll,
+                        guard let self, !self.waitingForListing, let scroll, self.scroll === scroll,
                               self.requestedOffset == next.scrollRequest else { return }
                         scroll.layoutSubtreeIfNeeded()
                         let clip = scroll.contentView
@@ -727,9 +832,12 @@ struct FileSurface: NSViewRepresentable {
                     }
                 }
             }
-            if requestedFocus != next.focusRequest {
+            if requestedFocus != next.focusRequest || restoreFileFocus {
                 requestedFocus = next.focusRequest
-                if next.browser.pane.id == next.pane.id, next.browser.focusTarget == .files { requestFocus() }
+                restoreFileFocus = false
+                if next.browser.pane.id == next.pane.id, next.browser.focusTarget == .files {
+                    requestFocus(afterLoading: resuming)
+                }
             }
             if requestedReveal != next.revealSelection {
                 requestedReveal = next.revealSelection
@@ -773,10 +881,13 @@ struct FileSurface: NSViewRepresentable {
 
         private func restore(_ anchor: ScrollAnchor) {
             guard let scroll, let row = rowByID[anchor.id] else { return }
+            // Fixed-height rows often retain the same position after a small edit.
+            if let table, groupHeaders.isEmpty,
+               table.rect(ofRow: row).minY + anchor.offset == scroll.contentView.bounds.minY { return }
             scroll.layoutSubtreeIfNeeded()
             let top: CGFloat?
             if let table { top = table.rect(ofRow: row).minY }
-            else if let grid, gridPaths.indices.contains(row), let frame = grid.layoutAttributesForItem(at: gridPaths[row])?.frame {
+            else if let grid, let path = gridPath(for: row), let frame = grid.layoutAttributesForItem(at: path)?.frame {
                 top = anchor.horizontal ? frame.minX : frame.minY
             }
             else { top = nil }
@@ -808,11 +919,11 @@ struct FileSurface: NSViewRepresentable {
                 if !change.removed.isEmpty { table.removeRows(at: change.removed, withAnimation: []) }
                 if !change.inserted.isEmpty { table.insertRows(at: change.inserted, withAnimation: []) }
                 table.endUpdates()
+                table.enumerateAvailableRowViews { view, index in (view as? FileTableRow)?.isAlternate = index % 2 != 0 }
             }
             if !change.updated.isEmpty {
                 table.reloadData(forRowIndexes: change.updated, columnIndexes: IndexSet(integersIn: table.tableColumns.indices))
             }
-            table.enumerateAvailableRowViews { view, index in (view as? FileTableRow)?.isAlternate = index % 2 != 0 }
             DirectoryMetrics.event("Table Difference", count: change.removed.count + change.inserted.count + change.updated.count)
             return true
         }
@@ -841,7 +952,7 @@ struct FileSurface: NSViewRepresentable {
                             grid.reloadData()
                         }
                         grid.selectionIndexPaths = Set(self.source.selection.compactMap {
-                            self.rowByID[$0].flatMap { self.gridPaths.indices.contains($0) ? self.gridPaths[$0] : nil }
+                            self.rowByID[$0].flatMap { self.gridPath(for: $0) }
                         })
                         self.syncing = false
                         if let deferred = self.deferredSurface { self.apply(deferred) }
@@ -853,6 +964,33 @@ struct FileSurface: NSViewRepresentable {
             }
             DirectoryMetrics.event("Grid Difference", count: removed.count + inserted.count + updated.count)
             return true
+        }
+
+        // A cached directory replaces the entire data set. Reuse the visible
+        // fixed-height rows instead of tearing down every column and its constraints.
+        private func replaceTableDirectory(_ table: NSTableView, from old: FileSurface, to next: FileSurface) -> Bool {
+            guard old.scrollRequest != next.scrollRequest, old.treeRows == nil, next.treeRows == nil,
+                  old.grouping == .none, next.grouping == .none, !old.entries.isEmpty, !next.entries.isEmpty,
+                  table.numberOfRows == old.entries.count else { return false }
+            if old.entries.count != next.entries.count { table.noteNumberOfRowsChanged() }
+            table.enumerateAvailableRowViews { view, row in
+                guard self.rows.indices.contains(row) else { return }
+                self.rebind(view, row: row)
+            }
+            DirectoryMetrics.event("Table Directory Replacement", count: next.entries.count)
+            return true
+        }
+
+        private func rebind(_ view: NSTableRowView, row: Int, nameOnly: Bool = false) {
+            for index in 0..<view.numberOfColumns {
+                guard let cell = view.view(atColumn: index) as? NSView, let key = cell.identifier?.rawValue,
+                      let column = DetailColumn(rawValue: key), !nameOnly || column == .name else { continue }
+                if let button = cell as? NSButton, column == .check {
+                    configureCheckbox(button, row: row)
+                } else if let field = cell as? NSTableCellView {
+                    configureCell(field, row: row, column: column)
+                }
+            }
         }
 
         private func applyTreeUpdate(to table: NSTableView, from old: FileSurface, to next: FileSurface) -> Bool {
@@ -872,20 +1010,26 @@ struct FileSurface: NSViewRepresentable {
             // AppKit can rebuild thousands of rows faster than applying a large edit batch.
             guard removed.count + inserted.count <= 512 else { return false }
             guard old.entries.count - removed.count == next.entries.count - inserted.count else { return false }
-            if !removed.isEmpty || !inserted.isEmpty {
-                table.beginUpdates()
-                if !removed.isEmpty { table.removeRows(at: IndexSet(integersIn: removed), withAnimation: []) }
-                if !inserted.isEmpty { table.insertRows(at: IndexSet(integersIn: inserted), withAnimation: []) }
-                table.endUpdates()
-                let visible = table.rows(in: table.visibleRect)
-                if visible.location != NSNotFound {
-                    for row in visible.location..<NSMaxRange(visible) {
-                        (table.rowView(atRow: row, makeIfNecessary: false) as? FileTableRow)?.isAlternate = row % 2 != 0
-                    }
-                }
+            guard old.grouping == .none, next.grouping == .none else { return false }
+            let before = old.entries.count
+            let after = next.entries.count
+            // For a small expansion, let AppKit move the existing siblings. Otherwise
+            // resize the tail and rebind the affected fixed-height rows in place.
+            let moveSiblings = (removed.isEmpty != inserted.isEmpty) &&
+                abs(before - after) * 2 <= table.rows(in: table.visibleRect).length
+            if after > before {
+                table.insertRows(at: IndexSet(integersIn: moveSiblings ? inserted : before..<after), withAnimation: [])
+            } else if after < before {
+                table.removeRows(at: IndexSet(integersIn: moveSiblings ? removed : after..<before), withAnimation: [])
             }
-            if let name = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == DetailColumn.name.rawValue }) {
-                table.reloadData(forRowIndexes: IndexSet(integer: parent), columnIndexes: IndexSet(integer: name))
+            let end = before == after ? inserted.upperBound : min(before, after)
+            table.enumerateAvailableRowViews { view, row in
+                if moveSiblings, row > parent {
+                    (view as? FileTableRow)?.isAlternate = row % 2 != 0
+                    return
+                }
+                guard row >= parent, row < end else { return }
+                self.rebind(view, row: row, nameOnly: row == parent)
             }
             return true
         }
@@ -953,8 +1097,8 @@ struct FileSurface: NSViewRepresentable {
         private func updateGroups() {
             groupHeaders = [:]
             sectionStarts = [0]
-            gridPaths = []
-            guard grid != nil || source.grouping == .type else { return }
+            groupedGridPaths = []
+            guard source.grouping == .type else { return }
             var lastTitle: String?
             for (row, entry) in rows.enumerated() {
                 let title = source.grouping.title(for: entry)
@@ -964,23 +1108,33 @@ struct FileSurface: NSViewRepresentable {
                 }
                 lastTitle = title
                 if grid != nil {
-                    gridPaths.append(IndexPath(item: row - (sectionStarts.last ?? 0), section: sectionStarts.count - 1))
+                    groupedGridPaths.append(IndexPath(item: row - (sectionStarts.last ?? 0), section: sectionStarts.count - 1))
                 }
             }
         }
 
+        // The ordinary grid is a single section. Only grouped rows need an
+        // index-path array for selection, scrolling and inline rename.
+        private func gridPath(for row: Int) -> IndexPath? {
+            guard grid != nil, rows.indices.contains(row) else { return nil }
+            return groupedGridPaths.isEmpty ? IndexPath(item: row, section: 0) : groupedGridPaths[row]
+        }
+
         func row(for path: IndexPath) -> Int? {
             guard path.count == 2, sectionStarts.indices.contains(path.section) else { return nil }
-            let row = sectionStarts[path.section] + path.item
-            guard rows.indices.contains(row), gridPaths[row] == path else { return nil }
+            let start = sectionStarts[path.section]
+            guard path.item >= 0, path.item < rows.count - start else { return nil }
+            let row = start + path.item
+            guard groupedGridPaths.isEmpty || groupedGridPaths[row] == path else { return nil }
             return row
         }
 
-        private func requestFocus() {
+        private func requestFocus(afterLoading: Bool = false) {
             DispatchQueue.main.async { [weak self] in
-                guard let self, let view = self.responder,
+                guard let self, !self.waitingForListing, let view = self.responder,
                       self.source.browser.pane.id == self.source.pane.id,
                       self.source.browser.focusTarget == .files else { return }
+                if afterLoading, view.window?.firstResponder is NSText { return }
                 view.window?.makeFirstResponder(view)
             }
         }
@@ -989,8 +1143,8 @@ struct FileSurface: NSViewRepresentable {
 
         private func scrollTo(_ row: Int) {
             table?.scrollRowToVisible(row)
-            if gridPaths.indices.contains(row) {
-                grid?.scrollToItems(at: [gridPaths[row]], scrollPosition: source.listLayout == .list ? .nearestHorizontalEdge : .nearestVerticalEdge)
+            if let path = gridPath(for: row) {
+                grid?.scrollToItems(at: [path], scrollPosition: source.listLayout == .list ? .nearestHorizontalEdge : .nearestVerticalEdge)
             }
         }
 
@@ -1019,13 +1173,18 @@ struct FileSurface: NSViewRepresentable {
             let textBounds = NSRect(x: label.alignment == .center ? label.bounds.midX - width / 2 : label.bounds.minX,
                                     y: label.bounds.minY, width: width, height: label.bounds.height)
             guard textBounds.contains(point) else { return }
+            let reference = FileReference(entry.url)
+            let request = source.pane.renameRequest
             renameClick = Task { [weak self, weak view] in
                 // AppKit still sends its double-click action for a selected item.
                 do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) } catch { return }
                 guard let self, let view, let window = view.window, window.isKeyWindow, window.firstResponder === view,
-                      NSEvent.pressedMouseButtons == 0, self.source.pane.selection == [entry.id],
-                      let row = self.rowByID[entry.id], self.rows[row].id == entry.id else { return }
-                let command = self.source.browser.renameCommand([self.rows[row]], pane: self.source.pane)
+                      NSEvent.pressedMouseButtons == 0, self.editing == nil, !self.gridUpdating,
+                      self.source.browser.pane === self.source.pane, self.source.pane.renameRequest == request,
+                      self.source.pane.selection == [entry.id], let row = self.rowByID[entry.id],
+                      self.rows.indices.contains(row), self.rows[row].id == entry.id,
+                      (try? reference.verify(entry.url)) != nil else { return }
+                let command = self.source.browser.renameCommand([self.rows[row]], pane: self.source.pane, reference: reference)
                 if command.enabled { command.perform() }
             }
         }
@@ -1042,7 +1201,7 @@ struct FileSurface: NSViewRepresentable {
                 if !source.pane.selection.contains(entry.id) {
                     source.pane.selection = [entry.id]
                     table?.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-                    if gridPaths.indices.contains(index) { grid?.selectionIndexPaths = [gridPaths[index]] }
+                    if let path = gridPath(for: index) { grid?.selectionIndexPaths = [path] }
                 }
                 return source.pane.selected
             }
@@ -1131,20 +1290,21 @@ struct FileSurface: NSViewRepresentable {
         }
 
         func key(_ event: NSEvent) -> Bool {
+            guard !waitingForListing else { return false }
             cancelRenameClick()
             if event.keyCode == 110 || event.charactersIgnoringModifiers?.unicodeScalars.first?.value == UInt32(NSMenuFunctionKey),
                event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 showKeyboardMenu()
                 return true
             }
-            if let treeRows = source.treeRows, let entry = source.pane.selected.first,
+            if source.treeRows != nil, let entry = source.pane.selected.first,
                event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
-                if event.keyCode == 124, entry.browsable, treeRows[entry.id]?.expanded == false {
+                if event.keyCode == 124, entry.browsable, !source.pane.isTreeExpanded(entry) {
                     source.pane.setTreeExpanded(entry, expanded: true)
                     return true
                 }
                 if event.keyCode == 123 {
-                    if treeRows[entry.id]?.expanded == true {
+                    if source.pane.isTreeExpanded(entry) {
                         source.pane.setTreeExpanded(entry, expanded: false)
                     } else if let parentRow = rowByID[entry.url.deletingLastPathComponent().path] {
                         table?.selectRowIndexes(IndexSet(integer: parentRow), byExtendingSelection: false)
@@ -1267,7 +1427,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         private func beginRename() {
-            guard !gridUpdating, editing == nil, let reference = source.pane.renameItem,
+            guard !waitingForListing, !gridUpdating, editing == nil, let reference = source.pane.renameItem,
                   let row = rowByID[reference.location.id] else { return }
             source.pane.renameItem = nil
             let entry = rows[row]
@@ -1285,7 +1445,7 @@ struct FileSurface: NSViewRepresentable {
                 }
                 return
             }
-            guard let grid, gridPaths.indices.contains(row), let item = grid.item(at: gridPaths[row]) as? IconItem else { return }
+            guard let grid, let path = gridPath(for: row), let item = grid.item(at: path) as? IconItem else { return }
             item.view.layoutSubtreeIfNeeded()
             let frame = item.name.frame
             let field = EntryNameField(frame: NSRect(x: frame.minX, y: frame.midY - 11, width: frame.width, height: 22))
@@ -1322,14 +1482,19 @@ struct FileSurface: NSViewRepresentable {
         }
 
         @objc private func toggleTreeRow(_ sender: NSButton) {
-            guard let row = table?.row(for: sender), rows.indices.contains(row), let state = source.treeRows?[rows[row].id] else { return }
+            guard let row = table?.row(for: sender), rows.indices.contains(row), source.treeRows != nil else { return }
             activate()
-            source.pane.setTreeExpanded(rows[row], expanded: !state.expanded)
+            let entry = rows[row]
+            source.pane.setTreeExpanded(entry, expanded: !source.pane.isTreeExpanded(entry))
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
         func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+            if firstDisplayedRevision != source.rowsRevision {
+                firstDisplayedRevision = source.rowsRevision
+                DirectoryMetrics.event("Table First Row Displayed", count: rows.count)
+            }
             DirectoryMetrics.event("Table Row Displayed", count: rows.count)
         }
 
@@ -1357,7 +1522,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
-            guard !syncing, let table else { return }
+            guard !waitingForListing, !syncing, let table else { return }
             let ids = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
             if ids != source.pane.selection { source.pane.selection = ids }
         }
@@ -1381,16 +1546,12 @@ struct FileSurface: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard let tableColumn, let column = DetailColumn(rawValue: tableColumn.identifier.rawValue),
                   rows.indices.contains(row) else { return nil }
-            let entry = rows[row]
             let id = tableColumn.identifier
             if column == .check {
                 let button = (tableView.makeView(withIdentifier: id, owner: nil) as? NSButton)
                     ?? NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleRow))
                 button.identifier = id
-                button.tag = row
-                button.state = source.selection.contains(entry.id) ? .on : .off
-                button.contentTintColor = source.theme.palette?.buttonText
-                button.setAccessibilityLabel("选择 \(entry.name)")
+                configureCheckbox(button, row: row)
                 return button
             }
             let cell: NSTableCellView
@@ -1412,42 +1573,15 @@ struct FileSurface: NSViewRepresentable {
                     icon.imageScaling = .scaleProportionallyUpOrDown
                     cell.addSubview(icon)
                     cell.imageView = icon
-                    if let nameCell = cell as? FileNameCell {
-                        let disclosure = nameCell.disclosure
-                        disclosure.translatesAutoresizingMaskIntoConstraints = false
-                        disclosure.isBordered = false
-                        disclosure.bezelStyle = .disclosure
-                        disclosure.target = self
-                        disclosure.action = #selector(toggleTreeRow(_:))
-                        disclosure.isHidden = true
-                        cell.addSubview(disclosure)
-                        let indent = icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5)
-                        nameCell.indentation = indent
-                        NSLayoutConstraint.activate([
-                            indent,
-                            disclosure.trailingAnchor.constraint(equalTo: icon.leadingAnchor, constant: -2),
-                            disclosure.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
-                            disclosure.widthAnchor.constraint(equalToConstant: FileNameCell.iconSide),
-                            disclosure.heightAnchor.constraint(equalTo: disclosure.widthAnchor)
-                        ])
-                    }
+                    let indent = icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5)
+                    (cell as? FileNameCell)?.indentation = indent
                     NSLayoutConstraint.activate([
+                        indent,
                         icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                         icon.widthAnchor.constraint(equalToConstant: FileNameCell.iconSide),
                         icon.heightAnchor.constraint(equalTo: icon.widthAnchor)
                     ])
                     left = icon.trailingAnchor
-                    let group = NSTextField(labelWithString: "")
-                    group.identifier = .init("file-group")
-                    group.font = .systemFont(ofSize: 10, weight: .semibold)
-                    group.textColor = .secondaryLabelColor
-                    group.translatesAutoresizingMaskIntoConstraints = false
-                    cell.addSubview(group)
-                    NSLayoutConstraint.activate([
-                        group.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5),
-                        group.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-                        group.topAnchor.constraint(equalTo: cell.topAnchor, constant: 2)
-                    ])
                 }
                 NSLayoutConstraint.activate([
                     label.leadingAnchor.constraint(equalTo: left, constant: 6),
@@ -1455,26 +1589,40 @@ struct FileSurface: NSViewRepresentable {
                     label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
                 ])
             }
+            configureCell(cell, row: row, column: column)
+            return cell
+        }
+
+        private func configureCheckbox(_ button: NSButton, row: Int) {
+            let entry = rows[row]
+            button.tag = row
+            button.state = source.selection.contains(entry.id) ? .on : .off
+            button.contentTintColor = source.theme.palette?.buttonText
+            button.setAccessibilityLabel("选择 \(entry.name)")
+        }
+
+        private func configureCell(_ cell: NSTableCellView, row: Int, column: DetailColumn) {
+            let entry = rows[row]
             switch column {
             case .name:
                 if let nameCell = cell as? FileNameCell {
                     let state = source.treeRows?[entry.id]
-                    nameCell.indentation?.constant = state.map { 7 + FileNameCell.iconSide + 16 * CGFloat(min($0.depth, 24)) } ?? 5
-                    let disclosure = nameCell.disclosure
-                    nameCell.disclosureRequest = state != nil && entry.browsable
+                    let indent = state.map { 7 + FileNameCell.iconSide + 16 * CGFloat(min($0.depth, 24)) } ?? 5
+                    if nameCell.indentation?.constant != indent { nameCell.indentation?.constant = indent }
+                    let request = state != nil && entry.browsable
                         ? DirectoryDisclosure.Request(url: entry.url, showHidden: source.showsHiddenFiles) : nil
-                    let expanded = state?.expanded == true
-                    disclosure.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right",
-                                               accessibilityDescription: nil)
-                    disclosure.contentTintColor = source.theme.palette?.buttonText
-                    disclosure.setAccessibilityLabel("\(expanded ? "折叠" : "展开") \(entry.name)")
+                    if let disclosure = nameCell.setDisclosure(request, target: self, action: #selector(toggleTreeRow(_:))) {
+                        let expanded = state?.expanded == true
+                        disclosure.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right",
+                                                   accessibilityDescription: nil)
+                        disclosure.contentTintColor = source.theme.palette?.buttonText
+                        disclosure.setAccessibilityLabel("\(expanded ? "折叠" : "展开") \(entry.name)")
+                    }
+                    nameCell.setGroup(groupHeaders[row])
                 }
-                let group = cell.subviews.first { $0.identifier?.rawValue == "file-group" } as? NSTextField
-                group?.stringValue = groupHeaders[row] ?? ""
-                group?.isHidden = groupHeaders[row] == nil
-                cell.textField?.stringValue = entry.displayName(showExtensions: source.extensions)
-                cell.imageView?.image = fileIcon(entry)
                 let name = entry.displayName(showExtensions: source.extensions)
+                cell.textField?.stringValue = name
+                cell.imageView?.image = fileIcon(entry)
                 cell.textField?.toolTip = entry.url.path
                 if let nameCell = cell as? FileNameCell { updateCloudName(nameCell, entry: entry, name: name) }
                 cell.alphaValue = source.marked.contains(entry.id) ? 0.45 : 1
@@ -1506,7 +1654,6 @@ struct FileSurface: NSViewRepresentable {
                 cell.textField?.toolTip = value
             case .check: break
             }
-            return cell
         }
 
         private func detailMetadata(for entry: FileEntry) -> [DetailColumn: FileDetailCache.Field]? {
@@ -1524,7 +1671,7 @@ struct FileSurface: NSViewRepresentable {
                 Task { @MainActor in
                     guard let self, !cancellation.isCancelled else { return }
                     self.metadataRequests.remove(request)
-                    guard !details.isEmpty, let row = self.rowByID[entry.id], self.rows[row] == entry, let table = self.table,
+                    guard !self.waitingForListing, !details.isEmpty, let row = self.rowByID[entry.id], self.rows[row] == entry, let table = self.table,
                           self.source.attributeRevisions[entry.id, default: 0] == revision,
                           table.visibleRect.intersects(table.rect(ofRow: row)) else { return }
                     let indexes = IndexSet(columns.map { table.column(withIdentifier: .init($0.rawValue)) }.filter { $0 >= 0 })
@@ -1535,7 +1682,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         private func updateFolderSize(_ value: FolderSizeCache.Value, id: String) {
-            guard source.folderSizesEnabled, let row = rowByID[id], let table else { return }
+            guard !waitingForListing, source.folderSizesEnabled, let row = rowByID[id], let table else { return }
             let column = table.column(withIdentifier: .init(DetailColumn.size.rawValue))
             if column >= 0, !table.tableColumns[column].isHidden,
                let cell = table.view(atColumn: column, row: row, makeIfNecessary: false) as? NSTableCellView {
@@ -1588,26 +1735,31 @@ struct FileSurface: NSViewRepresentable {
             item.setIconSize(source.iconSide)
             item.reference = entry.id
             item.name.stringValue = entry.displayName(showExtensions: source.extensions)
-            let parent = entry.url.deletingLastPathComponent().path
-            let detail = [source.search ? parent : nil, entry.cloudStatus?.rawValue].compactMap { $0 }
-            item.location.isHidden = source.listLayout == .list || detail.isEmpty
-            item.location.stringValue = detail.joined(separator: " · ")
-            item.view.toolTip = entry.url.path
+            let detail = [source.search ? entry.url.deletingLastPathComponent().path : nil,
+                          entry.cloudStatus?.rawValue].compactMap { $0 }
+            item.setLocation(detail.joined(separator: " · "))
+            item.displayedStatus = entry.cloudStatus
+            item.view.toolTip = entry.cloudStatus.map { entry.id + "\n" + $0.rawValue } ?? entry.id
             item.view.setAccessibilityLabel(([entry.name, entry.type] + detail).joined(separator: "，"))
             item.view.alphaValue = source.marked.contains(entry.id) ? 0.45 : 1
             item.showingThumbnail = false
             item.icon.image = fileIcon(entry)
-            item.check.target = self
-            item.check.action = #selector(toggleRow)
             item.setCheckboxVisible(source.checkboxes)
-            item.check.tag = row
-            item.check.setAccessibilityLabel("选择 \(entry.name)")
+            if source.checkboxes, let check = item.check {
+                check.target = self
+                check.action = #selector(toggleRow)
+                check.setAccessibilityLabel("选择 \(entry.name)")
+            }
             item.paint()
             return item
         }
 
         func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath) {
             guard let item = item as? IconItem, let row = row(for: indexPath) else { return }
+            if firstDisplayedRevision != source.rowsRevision {
+                firstDisplayedRevision = source.rowsRevision
+                DirectoryMetrics.event("Grid First Row Displayed", count: rows.count)
+            }
             let entry = rows[row]
             item.cloudTask?.cancel()
             let revision = source.cloudRevision(entry)
@@ -1619,12 +1771,14 @@ struct FileSurface: NSViewRepresentable {
                       let index = self.rowByID[entry.id], self.rows[index] == entry,
                       self.source.cloudRevision(entry) == revision,
                       CloudStatusCache.shared.generation(for: entry.id) == generation else { return }
-                let detail = [self.source.search ? entry.url.deletingLastPathComponent().path : nil,
-                              status?.rawValue].compactMap { $0 }
-                item.location.isHidden = self.source.listLayout == .list || detail.isEmpty
-                item.location.stringValue = detail.joined(separator: " · ")
-                item.view.toolTip = [entry.id, status?.rawValue].compactMap { $0 }.joined(separator: "\n")
-                item.view.setAccessibilityLabel(([entry.name, entry.type] + detail).joined(separator: "，"))
+                if status != item.displayedStatus {
+                    item.displayedStatus = status
+                    let detail = [self.source.search ? entry.url.deletingLastPathComponent().path : nil,
+                                  status?.rawValue].compactMap { $0 }
+                    item.setLocation(detail.joined(separator: " · "))
+                    item.view.setAccessibilityLabel(([entry.name, entry.type] + detail).joined(separator: "，"))
+                    item.view.toolTip = [entry.id, status?.rawValue].compactMap { $0 }.joined(separator: "\n")
+                }
                 guard case .available = lookup, self.source.listLayout != .list, !entry.isDirectory, !entry.isLink else { return }
                 switch status {
                 case .placeholder, .downloading, .failed: return
@@ -1642,7 +1796,8 @@ struct FileSurface: NSViewRepresentable {
         }
 
         private func requestThumbnail(for item: IconItem, entry: FileEntry, identity: FileIdentity, generation: Int) {
-            guard source.listLayout != .list, !entry.isDirectory, !entry.isLink, !item.showingThumbnail else { return }
+            guard source.listLayout != .list, !entry.isDirectory, !entry.isLink, !identity.symbolicLink, !identity.directory,
+                  !item.showingThumbnail, !waitingForListing, let row = rowByID[entry.id] else { return }
             let key = ObjectIdentifier(item)
             cancelThumbnail(for: item)
             let scale = grid?.window?.backingScaleFactor ?? 1
@@ -1652,12 +1807,13 @@ struct FileSurface: NSViewRepresentable {
             let modified = "\(identity.modifiedSeconds):\(identity.modifiedNanos)"
             let cacheKey = "\(entry.id)|\(object)|\(modified)|\(identity.size)|\(generation)|\(side)|\(scale)" as NSString
             if let cached = Self.thumbnailCache.object(forKey: cacheKey) {
+                DirectoryMetrics.event("Thumbnail Cache Hit")
                 item.showingThumbnail = true
                 item.icon.image = cached
                 return
             }
             pendingThumbnails[key] = PendingThumbnail(item: item, id: entry.id, url: entry.url, cacheKey: cacheKey,
-                                                      side: side, scale: scale, revision: revision, generation: generation)
+                                                      side: side, scale: scale, revision: revision, generation: generation, row: row)
             startThumbnails()
         }
 
@@ -1679,8 +1835,10 @@ struct FileSurface: NSViewRepresentable {
                           let index = self.rowByID[entry.id], self.rows[index] == entry, self.source.cloudRevision(entry) == revision,
                           table.row(for: cell) == index, table.visibleRect.intersects(table.rect(ofRow: index)),
                           cell.textField?.currentEditor() == nil else { return }
-                    cell.textField?.stringValue = [name, status?.rawValue].compactMap { $0 }.joined(separator: " · ")
-                    cell.textField?.toolTip = [entry.id, status?.rawValue].compactMap { $0 }.joined(separator: "\n")
+                    let title = status.map { name + " · " + $0.rawValue } ?? name
+                    let hint = status.map { entry.id + "\n" + $0.rawValue } ?? entry.id
+                    if cell.textField?.stringValue != title { cell.textField?.stringValue = title }
+                    if cell.textField?.toolTip != hint { cell.textField?.toolTip = hint }
                     guard let status else { return }
                     do { try await Task.sleep(for: status == .downloading ? .seconds(2) : .seconds(10)) }
                     catch { return }
@@ -1703,14 +1861,14 @@ struct FileSurface: NSViewRepresentable {
             }
             for case let item as IconItem in grid?.visibleItems() ?? [] {
                 guard let path = item.reference, let row = rowByID[path], didChange(rows[row]), let grid,
-                      gridPaths.indices.contains(row) else { continue }
+                      let indexPath = gridPath(for: row) else { continue }
                 if old.contentRevisions[path] != source.contentRevisions[path] {
                     cancelThumbnail(for: item)
                     IconCache.invalidate(path: path)
                     item.showingThumbnail = false
                     item.icon.image = fileIcon(rows[row])
                 }
-                collectionView(grid, willDisplay: item, forRepresentedObjectAt: gridPaths[row])
+                collectionView(grid, willDisplay: item, forRepresentedObjectAt: indexPath)
             }
         }
 
@@ -1723,6 +1881,12 @@ struct FileSurface: NSViewRepresentable {
             for case let item as IconItem in grid?.visibleItems() ?? [] { item.cloudTask?.cancel() }
         }
 
+        private func cancelThumbnails() {
+            pendingThumbnails.removeAll()
+            for request in activeThumbnails.values { QLThumbnailGenerator.shared.cancel(request) }
+            activeThumbnails.removeAll()
+        }
+
         private func cancelThumbnail(for item: IconItem) {
             let key = ObjectIdentifier(item)
             pendingThumbnails.removeValue(forKey: key)
@@ -1732,16 +1896,28 @@ struct FileSurface: NSViewRepresentable {
             }
         }
 
+        // Let small previews fill the visible grid without increasing the
+        // number of large images being decoded at the same time.
+        static func thumbnailLimit(side: CGFloat, scale: CGFloat) -> Int {
+            side * scale <= 200 ? 8 : 4
+        }
+
         private func startThumbnails() {
-            while activeThumbnails.count < 4, let (key, pending) = pendingThumbnails.first {
+            guard !waitingForListing, !pendingThumbnails.isEmpty else { return }
+            let limit = Self.thumbnailLimit(side: source.iconSide, scale: grid?.window?.backingScaleFactor ?? 1)
+            while activeThumbnails.count < limit,
+                  let (key, pending) = pendingThumbnails.min(by: { $0.value.row < $1.value.row }) {
                 pendingThumbnails.removeValue(forKey: key)
-                guard let item = pending.item, item.reference == pending.id else { continue }
+                guard let item = pending.item, item.reference == pending.id,
+                      CloudStatusCache.shared.generation(for: pending.id) == pending.generation,
+                      source.contentRevisions[pending.id, default: 0] == pending.revision else { continue }
                 let side = pending.side
                 let scale = pending.scale
                 let request = QLThumbnailGenerator.Request(fileAt: pending.url, size: NSSize(width: side, height: side),
                                                            scale: scale, representationTypes: [.thumbnail])
                 item.request = request
                 activeThumbnails[key] = request
+                DirectoryMetrics.event("Thumbnail Requested", count: activeThumbnails.count)
                 QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self, weak item] image, _ in
                     DispatchQueue.main.async {
                         guard let self, self.activeThumbnails[key] === request else { return }
@@ -1751,8 +1927,10 @@ struct FileSurface: NSViewRepresentable {
                             if item.reference == pending.id, CloudStatusCache.shared.generation(for: pending.id) == pending.generation,
                                self.source.contentRevisions[pending.id, default: 0] == pending.revision, let image {
                                 item.showingThumbnail = true
-                                item.icon.image = image.nsImage
-                                Self.thumbnailCache.setObject(image.nsImage, forKey: pending.cacheKey,
+                                let thumbnail = image.nsImage
+                                item.icon.image = thumbnail
+                                DirectoryMetrics.event("Thumbnail Applied")
+                                Self.thumbnailCache.setObject(thumbnail, forKey: pending.cacheKey,
                                                               cost: Int(side * scale * side * scale * 4))
                             }
                         }
@@ -1773,7 +1951,7 @@ struct FileSurface: NSViewRepresentable {
         func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { readGridSelection() }
 
         private func readGridSelection() {
-            guard !syncing, !gridUpdating, let grid else { return }
+            guard !waitingForListing, !syncing, !gridUpdating, let grid else { return }
             source.pane.selection = Set(grid.selectionIndexPaths.compactMap { row(for: $0).map { rows[$0].id } })
         }
 

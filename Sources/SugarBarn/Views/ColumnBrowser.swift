@@ -62,7 +62,6 @@ private struct AncestorColumn: View {
     let next: URL?
     @State private var rows: [FileEntry] = []
     @State private var unavailable = false
-    @State private var watcher: DirectoryEvents?
     @State private var changes = 0
     @State private var subscription: DirectoryChanges.Subscription?
     @State private var lease: DirectoryChanges.Subscription?
@@ -130,7 +129,7 @@ private struct AncestorColumn: View {
         .background(ContextPaneActivation { browser.activate(pane) })
         .accessibilityLabel("分栏 · \(directory.lastPathComponent)")
         .onAppear { watchDirectory() }
-        .onDisappear { watcher = nil; subscription = nil; lease = nil; schedule?.cancel(); schedule = nil }
+        .onDisappear { subscription = nil; lease = nil; schedule?.cancel(); schedule = nil }
         .onChange(of: browser.library.volumeRevision) { _, _ in
             DirectoryListingStore.shared.invalidate(DirectoryChange(roots: [directory]))
             watchDirectory()
@@ -153,7 +152,6 @@ private struct AncestorColumn: View {
     }
 
     private func watchDirectory() {
-        watcher = nil
         lease = nil
         subscription = nil
         schedule?.cancel()
@@ -162,15 +160,10 @@ private struct AncestorColumn: View {
             if !change.paths.isEmpty || !change.roots.isEmpty { changes += 1 }
         }
         schedule = scheduler
-        watcher = DirectoryEvents(root: root) { [weak scheduler] events in
-            let change = DirectoryChange(events: events, root: root).matching(root, recursive: false)
-            Task { @MainActor in
-                guard let scheduler, schedule === scheduler else { return }
-                DirectoryListingStore.shared.invalidate(change)
-                scheduler.submit(change)
-            }
+        lease = DirectoryListingStore.shared.watching(root) { [weak scheduler] events in
+            guard let scheduler, schedule === scheduler else { return }
+            scheduler.submit(DirectoryChange(events: events, root: root).matching(root, recursive: false))
         }
-        if watcher != nil { lease = DirectoryListingStore.shared.watching(root) }
         subscription = DirectoryChanges.shared.subscribe { [weak scheduler] change in
             guard let scheduler, schedule === scheduler else { return false }
             scheduler.submit(change.matching(root, recursive: false))

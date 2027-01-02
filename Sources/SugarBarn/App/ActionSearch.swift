@@ -47,7 +47,7 @@ extension Browser {
         }
     }
 
-    func searchableActions(includeContext: Bool = true) -> [SearchableAction] {
+    func searchableActions(includeContext: Bool = true, commandIDs: Set<String>? = nil) -> [SearchableAction] {
         let pane = pane
         let entries = pane.selected
         let remoteLocation = pane.remoteLocation
@@ -55,9 +55,10 @@ extension Browser {
         let itemSummary = entries.count == 1 ? entries.first?.url.path : entries.isEmpty ? nil : "选区 · \(entries.count) 项"
         var result: [SearchableAction] = []
 
-        func add(_ id: String, _ menu: String, _ command: FileCommand, _ aliases: String = "",
+        func add(_ id: String, _ menu: String, _ makeCommand: @autoclosure () -> FileCommand, _ aliases: String = "",
                  object: String? = nil, hint: String? = nil) {
-            var command = command
+            guard commandIDs?.contains(id) != false else { return }
+            var command = makeCommand()
             if let hint { command.hint = hint }
             if settings.shortcuts?[id] != nil { command.hint = settings.shortcut(for: id).label }
             if command.detail == nil { command.detail = object }
@@ -159,12 +160,14 @@ extension Browser {
         add("nextTab", "文件", .init(title: "下一个标签", icon: "chevron.right") { self.cycleTab(1) })
         add("focusSidebar", "前往", .init(title: "聚焦侧栏", icon: "sidebar.left") { self.focus(.sidebar) })
         add("focusFiles", "前往", .init(title: "聚焦文件列表", icon: "list.bullet") { self.focusOrReport(.files) })
-        let visibleRemoteRows = remoteLocation == nil ? [] : pane.visibleRemoteRows(showHidden: settings.hidden)
-        let canSelectAll = remoteLocation == nil ? !pane.rows.isEmpty : !visibleRemoteRows.isEmpty
-        add("selectAll", "编辑", .init(title: "选择所有文件", icon: "checkmark.square", reason: canSelectAll ? nil : "当前无项目") {
-            if remoteLocation != nil { pane.remoteSelection.formUnion(visibleRemoteRows.map(\.path)) }
-            else { pane.selection.formUnion(pane.rows.map(\.id)) }
-        })
+        if commandIDs?.contains("selectAll") != false {
+            let visibleRemoteRows = remoteLocation == nil ? [] : pane.visibleRemoteRows(showHidden: settings.hidden)
+            let canSelectAll = remoteLocation == nil ? pane.hasRows : !visibleRemoteRows.isEmpty
+            add("selectAll", "编辑", .init(title: "选择所有文件", icon: "checkmark.square", reason: canSelectAll ? nil : "当前无项目") {
+                if remoteLocation != nil { pane.remoteSelection.formUnion(visibleRemoteRows.map(\.path)) }
+                else { pane.selection.formUnion(pane.rows.map(\.id)) }
+            })
+        }
         add("clearSearch", "前往", .init(title: "清除搜索", icon: "xmark.circle", reason: pane.hasSearch ? nil : "当前没有搜索") {
             pane.applySearch("")
         })

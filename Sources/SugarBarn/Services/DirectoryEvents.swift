@@ -17,6 +17,12 @@ struct DirectoryEventRoot: Sendable {
         physical = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
     }
 
+    // Standardization can rewrite /private/var as /var. The store keys use realpath.
+    init(physical: URL) {
+        self.display = physical
+        self.physical = physical
+    }
+
     func relativeComponents(of path: String) -> [String]? {
         let components = (path as NSString).pathComponents
         for root in [physical, display] where components.starts(with: root.pathComponents) {
@@ -29,8 +35,10 @@ struct DirectoryEventRoot: Sendable {
         relativeComponents(of: path)?.reduce(display) { $0.appendingPathComponent($1, isDirectory: false) }
     }
 
-    static func verify(_ url: URL, matches identity: FileIdentity) throws {
-        guard try FileIdentity(url, follow: true).sameObject(as: identity) else {
+    @discardableResult
+    static func verify(_ url: URL, matches identity: FileIdentity) throws -> FileIdentity {
+        let current = try FileIdentity(url, follow: true)
+        guard current.sameObject(as: identity) else {
             throw FileProblem("目录已被替换，请重试。")
         }
         let accessError = url.withUnsafeFileSystemRepresentation { path -> Int32 in
@@ -40,6 +48,7 @@ struct DirectoryEventRoot: Sendable {
         if accessError != 0 {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(accessError), userInfo: [NSFilePathErrorKey: url.path])
         }
+        return current
     }
 }
 
@@ -55,6 +64,22 @@ struct DirectoryEvent: Sendable {
     }
 
     var rootChanged: Bool { flags & UInt32(kFSEventStreamEventFlagRootChanged) != 0 }
+
+    // The first batch can include creation of the already-open root and its
+    // initial children. Only discard plain creates alongside that root event.
+    static func initialChanges(_ batch: [Self], root: URL, identity: FileIdentity?) -> [Self] {
+        let directoryCreated = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsDir)
+        let fileCreated = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile)
+        guard let identity, batch.contains(where: { $0.flags == directoryCreated && $0.path == root.path }),
+              let current = try? DirectoryEventRoot.verify(root, matches: identity) else { return batch }
+        return batch.filter { event in
+            if event.flags == directoryCreated && event.path == root.path { return false }
+            // A change to the directory since subscription may represent a real
+            // addition. Always forward mixed flags, rescan requests and deeper edits.
+            guard current == identity, event.flags == fileCreated || event.flags == directoryCreated else { return true }
+            return (event.path as NSString).deletingLastPathComponent != root.path
+        }
+    }
 
     var isFile: Bool { flags & UInt32(kFSEventStreamEventFlagItemIsFile) != 0 }
     var changesAttributes: Bool {
@@ -76,22 +101,28 @@ struct DirectoryEvent: Sendable {
 }
 
 final class DirectoryEvents {
+    static let latency: TimeInterval = 0.24
     private var stream: FSEventStreamRef?
 
-    init?(root: DirectoryEventRoot, events change: @escaping ([DirectoryEvent]) -> Void) {
+    init?(root: DirectoryEventRoot, deliverFirstImmediately: Bool = false,
+          events change: @escaping ([DirectoryEvent]) -> Void) {
         let handler = Unmanaged.passRetained(Handler(change))
         var context = FSEventStreamContext(version: 0, info: handler.toOpaque(), retain: nil, release: { info in
             if let info { Unmanaged<Handler>.fromOpaque(info).release() }
         }, copyDescription: nil)
         let callback: FSEventStreamCallback = { _, info, count, rawPaths, flags, _ in
             guard let info else { return }
+            DirectoryMetrics.event("Directory Events Delivered", count: count)
             let handler = Unmanaged<Handler>.fromOpaque(info).takeUnretainedValue()
             let paths = rawPaths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
             handler.change((0..<count).map { DirectoryEvent(path: String(cString: paths[$0]), flags: flags[$0]) })
         }
+        var flags = UInt32(kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagFileEvents)
+        // React immediately after idle time, but still batch a sustained burst.
+        if deliverFirstImmediately { flags |= UInt32(kFSEventStreamCreateFlagNoDefer) }
         guard let stream = FSEventStreamCreate(nil, callback, &context, [root.physical.path] as CFArray,
-                                               FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.24,
-                                               UInt32(kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagFileEvents)) else {
+                                               FSEventStreamEventId(kFSEventStreamEventIdSinceNow), Self.latency,
+                                               flags) else {
             handler.release()
             return nil
         }
