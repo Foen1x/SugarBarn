@@ -88,7 +88,6 @@ struct DualBrowseView<Details: View>: View {
                            order: pane.directoryTreeOrder, showsRoot: showsRoot)
                     .id(root.path)
             }
-            .id(pane.id)
             .frame(minWidth: 125, idealWidth: 200, maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("文件夹树")
@@ -223,6 +222,30 @@ struct FolderTreeRoot: Equatable {
 final class FolderTreeState {
     let outline = DirectoryOutline(foldersOnly: true)
     var pendingReveal: String?
+    private weak var owner: Pane?
+
+    func saveExpansion(root: URL) {
+        owner?.browseTreeExpansion = (root.path, outline.expanded)
+    }
+
+    // The view is keyed by root. Keep just the expansion paths on inactive
+    // panes, and keep the common branches and their watchers alive in the view.
+    func bind(_ pane: Pane, root: URL, hidden: Bool, showsRoot: Bool = true) {
+        guard owner !== pane else { return }
+        saveExpansion(root: root)
+        owner = pane
+        pendingReveal = nil
+        var target: Set<String> = [root.path]
+        if let saved = pane.browseTreeExpansion, saved.root == root.path { target = saved.paths }
+        if !showsRoot { target.insert(root.path) }
+        let current = outline.expanded
+        for path in current.subtracting(target) {
+            outline.setExpanded(URL(fileURLWithPath: path, isDirectory: true), expanded: false, showHidden: hidden)
+        }
+        for path in target.subtracting(current).sorted() {
+            outline.setExpanded(URL(fileURLWithPath: path, isDirectory: true), expanded: true, showHidden: hidden)
+        }
+    }
 }
 
 struct FolderTree: View {
@@ -237,6 +260,11 @@ struct FolderTree: View {
     @State private var revealRequest: String?
     @State private var visibleRows: [Row] = []
     @State private var renderedRevision: Int?
+
+    private struct Location: Equatable {
+        var paneID: UUID?
+        var directory: URL?
+    }
 
     enum RowKind: Hashable {
         case folder
@@ -271,26 +299,26 @@ struct FolderTree: View {
                 if !showsRoot { outline.setExpanded(root.url, expanded: true, showHidden: browser.settings.hidden) }
                 updateVisibleRows(force: true)
             }
-            .onChange(of: pane?.directory, initial: true) { _, directory in
-                guard let directory else {
-                    selectedPath = nil
-                    tree.pendingReveal = nil
-                    revealRequest = nil
-                    return
-                }
-                outline.setExpanded(root.url, expanded: true, showHidden: browser.settings.hidden)
-                let rootParts = root.url.resolvingSymlinksInPath().pathComponents
-                let directoryParts = directory.resolvingSymlinksInPath().pathComponents
-                guard directoryParts.starts(with: rootParts) else { return }
-                let path = directoryParts.dropFirst(rootParts.count).reduce(root.url) { $0.appendingPathComponent($1) }.path
+            .onChange(of: Location(paneID: pane?.id, directory: pane?.directory), initial: true) { _, location in
+                if let pane { tree.bind(pane, root: root.url, hidden: browser.settings.hidden, showsRoot: showsRoot) }
+                let path = location.directory.flatMap(pathInTree)
                 selectedPath = path
                 tree.pendingReveal = path
+                if path == nil { revealRequest = nil }
                 advanceReveal()
             }
             .onChange(of: revision) { _, _ in
                 updateVisibleRows()
                 advanceReveal()
             }
+            .onDisappear { tree.saveExpansion(root: root.url) }
+    }
+
+    private func pathInTree(_ directory: URL) -> String? {
+        let rootParts = root.url.resolvingSymlinksInPath().pathComponents
+        let directoryParts = directory.resolvingSymlinksInPath().pathComponents
+        guard directoryParts.starts(with: rootParts) else { return nil }
+        return directoryParts.dropFirst(rootParts.count).reduce(root.url) { $0.appendingPathComponent($1) }.path
     }
 
     private func updateVisibleRows(force: Bool = false) {

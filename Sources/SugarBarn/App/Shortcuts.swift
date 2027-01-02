@@ -282,25 +282,11 @@ extension Library {
     func updateShortcuts(_ change: (inout Preferences) -> Void) throws {
         var updated = settings
         change(&updated)
-        let oldConflicts = shortcutConflicts(in: settings)
-        if let collision = shortcutConflicts(in: updated).first(where: { !oldConflicts.contains($0) }) {
-            throw FileProblem(collision)
-        }
+        let conflicts = newShortcutConflicts(updated)
+        if !conflicts.isEmpty { throw FileProblem(conflicts.joined(separator: "\n")) }
         settings = updated
     }
 
-    private func shortcutConflicts(in preferences: Preferences) -> [String] {
-        var owners: [ShortcutBinding: String] = [:]
-        var conflicts: [String] = []
-        for action in shortcutActions {
-            for binding in preferences.shortcutBindings(for: action.id) {
-                if let owner = owners[binding] {
-                    conflicts.append("「\(owner)」和「\(action.title)」同时使用 \(binding.label)。请先调整其中一项。")
-                } else { owners[binding] = action.title }
-            }
-        }
-        return conflicts
-    }
 }
 
 extension Browser {

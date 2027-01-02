@@ -3,202 +3,170 @@ import SwiftUI
 struct MenuEditorRequest: Identifiable {
     let id = UUID()
     let object: MenuObject
-    let previewParts: MenuParts
+    let previewParts: PreviewMenu?
 }
 
 struct MenuEditor: View {
-    let workspaceID: UUID?
     let request: MenuEditorRequest?
-    @Environment(\.dismiss) private var dismiss
-    @Bindable private var library = Library.shared
-    @State private var object = MenuObject.file
+    @State private var session: LayoutDraft
+    @State private var object: MenuObject
     @State private var workspaceOnly = false
-    @State private var draft: [MenuPlacement] = []
-    @State private var preview = PreviewScenario.current
-    @State private var reset = false
+    @State private var sample: MenuObject?
+    @State private var filter: MenuSection?
+    @State private var query = ""
+    @State private var readOnly = false
+    @State private var split = false
 
-    private enum PreviewScenario: String, CaseIterable, Identifiable {
-        case current = "当前对象", multi = "3 项多选", readOnly = "只读", empty = "未选择"
-        var id: Self { self }
+    init(workspaceID: UUID?, request: MenuEditorRequest?) {
+        self.request = request
+        _object = State(initialValue: request?.object ?? .file)
+        _session = State(initialValue: LayoutDraft(workspaceID: workspaceID))
+    }
+
+    private var target: LayoutDraft.Target { .init(workspace: workspaceOnly, object: object) }
+    private var previewTarget: LayoutDraft.Target { .init(workspace: workspaceOnly, object: sample ?? object) }
+    private var scene: PreviewMenu? { object == request?.object ? request?.previewParts : nil }
+    private var draft: [MenuPlacement] {
+        object.placements(stored: session.menu(target), scene: scene ?? MenuScenario(object: object).parts)
+    }
+
+    private func change(_ action: (inout [MenuPlacement]) -> Void) {
+        let base = draft
+        var next = base
+        action(&next)
+        session.edit(target, from: .menu(base), to: .menu(next))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("自定右键菜单").font(.title2)
-            HStack {
-                Picker("对象", selection: $object) {
-                    ForEach(MenuObject.allCases) { Text($0.rawValue).tag($0) }
-                }.frame(maxWidth: 300)
-                if workspaceID != nil { Toggle("仅覆盖本工作区", isOn: $workspaceOnly) }
-                Spacer()
-                Button("恢复默认") { draft = defaultPlacements(for: object); reset = true }
-            }
+            LayoutScopePicker(session: session, target: target, local: $workspaceOnly)
+            Divider()
             HSplitView {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 9) {
-                        ForEach(MenuSection.allCases) { section in
-                            Text(section.rawValue).font(.headline)
-                            ForEach(draft.filter { $0.section == section }) { item in
-                                placementRow(item)
+                VStack(alignment: .leading, spacing: 9) {
+                    Picker("编辑对象", selection: $object) {
+                        ForEach(MenuObject.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    TextField("搜索命令", text: $query).accessibilityLabel("搜索菜单命令")
+                    Picker("位置", selection: $filter) {
+                        Text("全部").tag(MenuSection?.none)
+                        ForEach(MenuSection.allCases) { Text($0.rawValue).tag(Optional($0)) }
+                    }.pickerStyle(.segmented).labelsHidden()
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            let items = draft
+                            ForEach(MenuSection.allCases) { section in
+                                let rows = items.filter {
+                                    $0.section == section && (query.isEmpty || label($0.id).localizedCaseInsensitiveContains(query))
+                                }
+                                if !rows.isEmpty && (filter == nil || filter == section) {
+                                    Text(section.rawValue).font(.headline)
+                                    ForEach(rows) { row($0, items: items) }
+                                }
                             }
+                        }.padding(4)
+                    }
+                }.frame(minWidth: 392).padding(.trailing, 10)
+                preview.frame(minWidth: 300).padding(.leading, 10)
+            }
+            LayoutFooter(session: session)
+        }
+        .padding(18).frame(width: 824, height: 586)
+        .onAppear { session.visit(target) }
+        .onChange(of: target) { _, key in session.visit(key) }
+        .onChange(of: previewTarget) { _, key in session.visit(key) }
+    }
+
+    private func label(_ id: String) -> String {
+        scene?.all.first { $0.key == id }?.title ?? menuCommandName(id)
+    }
+
+    private func row(_ item: MenuPlacement, items: [MenuPlacement]) -> some View {
+        let fixed = object.fixedSection(for: item.id)
+        let unknown = !object.editableKeys.contains(item.id)
+        let reason = unknown ? "扩展或动态项目，保留原值" : fixed.map { "固定在" + $0.rawValue + "，可在组内排序" }
+        let indexes = items.indices.filter { items[$0].section == item.section && object.editableKeys.contains(items[$0].id) }
+        let position = indexes.firstIndex { items[$0].id == item.id }
+        return HStack {
+            Text(label(item.id)).lineLimit(1).help(label(item.id))
+            Spacer()
+            if let reason {
+                Label(unknown ? "保留" : item.section.rawValue, systemImage: "lock")
+                    .foregroundStyle(.secondary).focusable().help(reason)
+                    .accessibilityLabel(label(item.id) + "，" + reason)
+            } else {
+                Picker("位置", selection: Binding(get: { item.section }, set: { section in
+                    change { list in
+                        if let index = list.firstIndex(where: { $0.id == item.id }) {
+                            list[index] = MenuPlacement(id: item.id, section: section)
                         }
                     }
-                    .padding(8)
-                }
-                .frame(minWidth: 375)
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("预览", selection: $preview) {
-                        ForEach(PreviewScenario.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            let placements = previewPlacements
-                            let first = placements.filter { $0.section == .primary && $0.id != "trash" && shouldPreview($0) }
-                            previewGroup(first)
-                            if let trash = placements.first(where: { $0.id == "trash" && $0.section == .primary && shouldPreview($0) }) {
-                                Divider()
-                                previewRow(trash)
-                            }
-                            let more = placements.filter { $0.section == .more && shouldPreview($0) }
-                            Divider()
-                            Text("更多").font(.headline)
-                            VStack(alignment: .leading, spacing: 6) {
-                                previewGroup(more)
-                                Text("自定义此菜单…")
-                            }
-                            .padding(.leading, 8)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(8).frame(minWidth: 240)
+                })) {
+                    ForEach(MenuSection.allCases) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().fixedSize().accessibilityLabel(label(item.id) + "位置")
             }
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存") {
-                    library.saveMenu(reset && !workspaceOnly ? nil : draft, for: object, workspaceID: workspaceOnly ? workspaceID : nil)
-                    dismiss()
-                }.keyboardShortcut(.defaultAction)
+            ForEach([-1, 1], id: \.self) { delta in
+                let enabled = position.map { indexes.indices.contains($0 + delta) } == true
+                Button((delta < 0 ? "上移" : "下移") + label(item.id), systemImage: delta < 0 ? "arrow.up" : "arrow.down") {
+                    guard let position, enabled else { return }
+                    change { $0.swapAt(indexes[position], indexes[position + delta]) }
+                }.disabled(!enabled).labelStyle(.iconOnly)
             }
-        }
-        .padding(18).frame(width: 700, height: 540)
-        .onAppear { object = request?.object ?? .file; loadDraft() }
-        .onChange(of: object) { _, _ in loadDraft() }
-        .onChange(of: workspaceOnly) { _, _ in loadDraft() }
+        }.buttonStyle(AppButtonStyle.borderless)
     }
 
-    private func placementRow(_ placement: MenuPlacement) -> some View {
-        HStack {
-            Text(label(placement.id)).lineLimit(1)
-            Spacer()
-            Picker("位置", selection: Binding(get: { placement.section }, set: { section in
-                draft.removeAll { $0.id == placement.id }
-                draft.append(MenuPlacement(id: placement.id, section: section))
-                reset = false
-            })) {
-                ForEach(MenuSection.allCases) { Text($0.rawValue).tag($0) }
-            }.labelsHidden().fixedSize()
-                .disabled(object.fixedSection(for: placement.id) != nil)
-            Button("上移 \(label(placement.id))", systemImage: "arrow.up") { move(placement, by: -1) }
-                .labelStyle(.iconOnly).disabled(neighbor(placement, -1) == nil)
-            Button("下移 \(label(placement.id))", systemImage: "arrow.down") { move(placement, by: 1) }
-                .labelStyle(.iconOnly).disabled(neighbor(placement, 1) == nil)
-        }
-        .buttonStyle(AppButtonStyle.borderless)
-    }
-
-    private func previewRow(_ placement: MenuPlacement) -> some View {
-        let command = currentCommand(placement.id)
-        let reason = restriction(placement.id) ?? (preview == .current ? command?.reason : nil)
-        return VStack(alignment: .leading, spacing: 1) {
+    private var preview: some View {
+        let selected = sample ?? object
+        let actual = sample == nil ? scene : nil
+        let scenario = MenuScenario(object: selected, readOnly: readOnly, split: split)
+        let parts = (actual ?? scenario.parts).arranged(for: selected, configuration: session.menu(previewTarget),
+                                                        key: { $0.key }, destructive: { $0.destructive })
+        return VStack(alignment: .leading, spacing: 9) {
+            Picker("预览对象", selection: $sample) {
+                Text("随编辑对象 · " + object.rawValue).tag(MenuObject?.none)
+                ForEach(MenuObject.allCases) { Text($0 == .selection ? "多选 3 项" : $0.rawValue).tag(Optional($0)) }
+            }
             HStack {
-                let title = preview == .multi && ["copy", "cut"].contains(placement.id) ? "\(menuCommandName(placement.id)) 3 项" : label(placement.id)
-                if let icon = (preview == .multi ? MenuObject.selection : object).primaryFileActionIcon(placement.id) {
-                    Label(title, systemImage: icon)
+                if actual == nil {
+                    Text("模拟 · \(scenario.remote ? "远程" : "本地") · \(scenario.count) 项")
+                    Toggle("只读", isOn: $readOnly)
+                    Toggle("双窗格", isOn: $split)
                 } else {
-                    Text(title)
+                    Text("实际菜单 · 打开时的状态")
                 }
-                Spacer(minLength: 1)
-                if let hint = command?.hint, !hint.isEmpty { Text(hint).font(.caption.monospaced()) }
+            }.font(.callout).foregroundStyle(.secondary)
+            if selected != object {
+                Button("编辑此对象") { object = selected; query = ""; filter = nil }
             }
-            if let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
-        }.foregroundStyle(reason == nil ? Color.primary : Color.secondary)
-    }
-
-    private func currentCommand(_ id: String) -> FileCommand? {
-        request?.object == object ? request?.previewParts.all.first { $0.key == id } : nil
-    }
-
-    private func shouldPreview(_ placement: MenuPlacement) -> Bool {
-        preview != .current || request?.object != object || request?.previewParts.all.isEmpty == true || currentCommand(placement.id) != nil
-    }
-
-    private var previewPlacements: [MenuPlacement] {
-        let sample: MenuObject
-        switch preview {
-        case .multi: sample = .selection
-        case .empty: sample = .background
-        default: sample = object
-        }
-        return sample == object ? draft : placements(for: sample)
-    }
-
-    private func previewGroup(_ items: [MenuPlacement]) -> some View {
-        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-            if index > 0, ContextCommandGroup(key: items[index - 1].id) != ContextCommandGroup(key: item.id) { Divider() }
-            previewRow(item)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 7) {
+                    group(parts.primary)
+                    if !parts.last.isEmpty {
+                        if !parts.primary.isEmpty { Divider() }
+                        group(parts.last)
+                    }
+                    if !parts.primary.isEmpty || !parts.last.isEmpty { Divider() }
+                    Text("更多").font(.headline)
+                    VStack(alignment: .leading, spacing: 7) {
+                        group(parts.more)
+                        if let last = parts.more.last, ContextCommandGroup(key: last.key) != .organize { Divider() }
+                        Text("自定义此菜单…")
+                    }.padding(.leading, 10)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
+            }
         }
     }
 
-    private func label(_ id: String) -> String { currentCommand(id)?.title ?? menuCommandName(id) }
-
-    private func restriction(_ id: String) -> String? {
-        if preview == .readOnly {
-            if ["rename", "trash", "cut", "moveAcross", "moveTo"].contains(id) { return "来源只读或无写入权限" }
-            if ["folder", "text", "paste"].contains(id) { return "目标只读或无写入权限" }
+    private func group(_ items: [MenuPreviewItem]) -> some View {
+        ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+            if index > 0, ContextCommandGroup(key: items[index - 1].key) != ContextCommandGroup(key: item.key) { Divider() }
+            HStack {
+                Text(item.title)
+                Spacer()
+                if !item.hint.isEmpty { Text(item.hint).font(.caption.monospaced()) }
+            }.foregroundStyle(item.reason == nil ? Color.primary : Color.secondary)
+            if let reason = item.reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
-        if preview == .empty, ["open", "preview", "copy", "cut", "rename", "trash", "collect", "copyAcross", "moveAcross"].contains(id) {
-            return "请先选择项目"
-        }
-        if preview == .multi, ["openWith", "defaultOpenWith", "info", "extract"].contains(id) { return "请选择一个项目" }
-        return nil
-    }
-
-    private func neighbor(_ item: MenuPlacement, _ delta: Int) -> (Int, Int)? {
-        let group = draft.indices.filter { draft[$0].section == item.section }
-        guard let index = group.firstIndex(where: { draft[$0].id == item.id }), group.indices.contains(index + delta) else { return nil }
-        return (group[index], group[index + delta])
-    }
-
-    private func move(_ item: MenuPlacement, by delta: Int) {
-        if let (source, destination) = neighbor(item, delta) {
-            draft.swapAt(source, destination)
-            reset = false
-        }
-    }
-
-    private func defaultPlacements(for object: MenuObject) -> [MenuPlacement] {
-        guard request?.object == object, let parts = request?.previewParts, !parts.all.isEmpty else { return object.defaults }
-        let actual = (parts.primary + parts.last).compactMap { command in
-            command.key.map { MenuPlacement(id: $0, section: .primary) }
-        } + parts.more.compactMap { command in
-            command.key.map { MenuPlacement(id: $0, section: .more) }
-        }
-        var seen = Set<String>()
-        return (actual + object.defaults).filter { seen.insert($0.id).inserted }
-    }
-
-    private func placements(for object: MenuObject) -> [MenuPlacement] {
-        let defaults = defaultPlacements(for: object)
-        let stored = library.effectiveMenu(object, workspaceID: workspaceOnly ? workspaceID : nil) ?? []
-        let known = Set(defaults.map(\.id))
-        var seen = Set<String>()
-        return (stored + defaults).filter { known.contains($0.id) && seen.insert($0.id).inserted }
-    }
-
-    private func loadDraft() {
-        draft = placements(for: object)
-        reset = false
     }
 }
 
@@ -207,6 +175,7 @@ func menuCommandName(_ id: String) -> String {
         return column.title + "列"
     }
     let names: [String: String] = [
+        "gitStatus": "Git 状态…", "externalDiff": "外部比较…", "checksum": "计算校验和…",
         "open": "打开", "preview": "快速查看", "path": "复制路径", "collect": "加入暂存区", "rename": "重命名",
         "openWith": "选择本次打开方式…", "defaultOpenWith": "选择类型打开方式…", "copy": "复制", "cut": "剪切", "share": "共享…", "inspector": "检查器",
         "info": "获取信息", "finderInfo": "显示简介", "reveal": "在访达中显示", "favorite": "加入收藏", "compress": "压缩…", "extract": "解压至…",

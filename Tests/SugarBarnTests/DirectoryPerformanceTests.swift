@@ -1059,6 +1059,290 @@ final class DirectoryPerformanceTests: XCTestCase {
     }
 
     @MainActor
+    func testTabRebindingDoesNotShareRowRevisionsSelectionOrPendingRows() throws {
+        _ = NSApplication.shared
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let browser = Browser()
+        let left = Pane(location: nil, showHidden: false)
+        let right = Pane(location: nil, showHidden: false)
+        func surface(_ pane: Pane, _ label: String, _ selected: Int) throws -> FileSurface {
+            let entries = try (0..<3).map { i in
+                let url = root.appendingPathComponent("\(label)\(i).txt")
+                try Data().write(to: url)
+                return try FileEntry(url)
+            }
+            return FileSurface(browser: browser, pane: pane, entries: entries, selection: [entries[selected].id],
+                               extensions: true, checkboxes: true, search: false, sort: .name, ascending: true,
+                               visibleColumns: [.size], columnWidths: [.name: 230], grouping: .none, renameRequest: 0,
+                               focusRequest: 1, revealSelection: 0, scrollRequest: 1, marked: [], rowsRevision: 1,
+                               rowIndexes: Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($1.id, $0) }))
+        }
+        var a = try surface(left, "A", 0)
+        var b = try surface(right, "B", 1)
+        // A delta for another pane can have a matching base revision but different unchanged rows.
+        b.rowDifference = Pane.RowDifference(fromRevision: 1, removed: [], inserted: [], updated: [1])
+        for layout in FileListLayout.allCases {
+            a.listLayout = layout
+            b.listLayout = layout
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 670, height: 350))
+            let coordinator = a.makeCoordinator()
+            if layout.usesGrid { coordinator.makeGrid(in: scroll) }
+            else { coordinator.makeTable(in: scroll) }
+            coordinator.attach(scroll)
+            defer { coordinator.detach() }
+            for next in [a, b, a] {
+                coordinator.apply(next)
+                scroll.layoutSubtreeIfNeeded()
+                let selected = next.pane === left ? 0 : 1
+                if let table = scroll.documentView as? FileTable {
+                    XCTAssertEqual(table.selectedRow, selected)
+                    let column = table.column(withIdentifier: .init("name"))
+                    let check = table.column(withIdentifier: .init("check"))
+                    for row in next.entries.indices {
+                        let cell = try XCTUnwrap(table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView)
+                        XCTAssertEqual(cell.textField?.toolTip, next.entries[row].id)
+                        let box = try XCTUnwrap(table.view(atColumn: check, row: row, makeIfNecessary: true) as? NSButton)
+                        XCTAssertEqual(box.state, selected == row ? .on : .off)
+                    }
+                } else {
+                    let grid = try XCTUnwrap(scroll.documentView as? FileGrid)
+                    XCTAssertEqual(grid.selectionIndexPaths, [IndexPath(item: selected, section: 0)])
+                    XCTAssertEqual(grid.visibleItems().count, next.entries.count)
+                    for case let item as IconItem in grid.visibleItems() {
+                        let index = try XCTUnwrap(grid.indexPath(for: item))
+                        XCTAssertEqual(item.reference, next.entries[index.item].id)
+                    }
+                }
+            }
+            let waiting = FileSurface(browser: browser, pane: right, entries: [], selection: [], extensions: true,
+                                      checkboxes: true, search: false, sort: .name, ascending: true,
+                                      visibleColumns: [.size], columnWidths: [:], grouping: .none, renameRequest: 0,
+                                      focusRequest: 1, revealSelection: 0, scrollRequest: 1, marked: [],
+                                      listLayout: layout, awaitingRows: true)
+            coordinator.apply(waiting)
+            XCTAssertTrue(scroll.isHidden)
+            // Back out before the other tab has any rows. The old revision is
+            // unchanged, but its cancelled cell work must be configured again.
+            var returning = a
+            returning.rowDifference = Pane.RowDifference(fromRevision: 1, removed: [], inserted: [], updated: [])
+            coordinator.apply(returning)
+            scroll.layoutSubtreeIfNeeded()
+            XCTAssertFalse(scroll.isHidden)
+            if let grid = scroll.documentView as? FileGrid {
+                XCTAssertEqual(grid.selectionIndexPaths, [IndexPath(item: 0, section: 0)])
+                XCTAssertEqual(grid.visibleItems().count, a.entries.count)
+                for case let item as IconItem in grid.visibleItems() {
+                    XCTAssertEqual(item.cloudTask?.isCancelled, false)
+                }
+            }
+            coordinator.apply(waiting)
+            left.setObserving(false)
+            coordinator.apply(a)
+            XCTAssertTrue(scroll.isHidden)
+            coordinator.apply(b)
+            XCTAssertFalse(scroll.isHidden)
+            left.setObserving(true)
+        }
+    }
+
+    @MainActor
+    func testTabSwitchDuringGridBatchHidesOldItemsAndAppliesLatestPane() async throws {
+        _ = NSApplication.shared
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let entries = try ["a", "b", "c"].map { name in
+            let url = root.appendingPathComponent(name)
+            try Data().write(to: url)
+            return try FileEntry(url)
+        }
+        let browser = Browser()
+        let first = Pane(location: nil, showHidden: false)
+        let last = Pane(location: nil, showHidden: false)
+        func surface(_ pane: Pane, _ files: [FileEntry]) -> FileSurface {
+            FileSurface(browser: browser, pane: pane, entries: files, selection: [files[0].id], extensions: true,
+                        checkboxes: false, search: false, sort: .name, ascending: true, visibleColumns: [],
+                        columnWidths: [:], grouping: .none, renameRequest: 0, focusRequest: 0, revealSelection: 0,
+                        scrollRequest: 0, marked: [], rowsRevision: files.count,
+                        rowIndexes: Dictionary(uniqueKeysWithValues: files.enumerated().map { ($1.id, $0) }), listLayout: .icons)
+        }
+        let original = surface(first, [entries[0]])
+        let coordinator = original.makeCoordinator()
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 300))
+        coordinator.makeGrid(in: scroll)
+        coordinator.attach(scroll)
+        defer { coordinator.detach() }
+        coordinator.apply(original)
+        scroll.layoutSubtreeIfNeeded()
+        let grid = try XCTUnwrap(scroll.documentView as? FileGrid)
+        var inserting = surface(first, [entries[0], entries[1]])
+        inserting.rowDifference = Pane.RowDifference(fromRevision: 1, removed: [], inserted: [1], updated: [])
+        coordinator.apply(inserting)
+        first.renameItem = FileReference(entries[0].url)
+        first.renameRequest += 1
+        first.setObserving(false)
+        coordinator.apply(surface(last, [entries[1]]))
+        coordinator.apply(surface(last, [entries[2]]))
+        XCTAssertTrue(scroll.isHidden)
+        try await until { !scroll.isHidden && grid.numberOfItems(inSection: 0) == 1 }
+        scroll.layoutSubtreeIfNeeded()
+        XCTAssertEqual((grid.item(at: IndexPath(item: 0, section: 0)) as? IconItem)?.reference, entries[2].id)
+        XCTAssertNil(first.renameItem, "A later grid batch must not reopen a cancelled rename")
+    }
+
+    @MainActor
+    func testTabSwitchEndsInlineRenameOnOriginalFileBeforeReusingCell() async throws {
+        _ = NSApplication.shared
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("original.txt")
+        let other = root.appendingPathComponent("other.txt")
+        let renamed = root.appendingPathComponent("renamed.txt")
+        try Data([1]).write(to: original)
+        try Data([2]).write(to: other)
+        let browser = Browser(operations: OperationCenter())
+        let first = BrowserTab(nil, hidden: false)
+        let second = BrowserTab(nil, hidden: false)
+        browser.tabs = [first, second]
+        browser.activeID = first.id
+        browser.updateTabActivity()
+        func surface(_ pane: Pane, _ url: URL) throws -> FileSurface {
+            let entry = try FileEntry(url)
+            return FileSurface(browser: browser, pane: pane, entries: [entry], selection: [entry.id], extensions: true,
+                               checkboxes: false, search: false, sort: .name, ascending: true, visibleColumns: [],
+                               columnWidths: [:], grouping: .none, renameRequest: pane.renameRequest, focusRequest: 0,
+                               revealSelection: 0, scrollRequest: 0, marked: [], rowIndexes: [entry.id: 0])
+        }
+        let initial = try surface(first.left, original)
+        let coordinator = initial.makeCoordinator()
+        let frame = NSRect(x: 0, y: 0, width: 600, height: 280)
+        let window = RenameTestWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        let scroll = NSScrollView(frame: frame)
+        window.contentView = scroll
+        coordinator.makeTable(in: scroll)
+        coordinator.attach(scroll)
+        defer { coordinator.detach() }
+        coordinator.apply(initial)
+        scroll.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(scroll.documentView as? FileTable)
+        let column = table.column(withIdentifier: .init("name"))
+        let cell = try XCTUnwrap(table.view(atColumn: column, row: 0, makeIfNecessary: true) as? NSTableCellView)
+        first.left.renameItem = FileReference(original)
+        first.left.renameRequest += 1
+        coordinator.apply(try surface(first.left, original))
+        try await until { cell.textField?.currentEditor() != nil }
+        try XCTUnwrap(cell.textField?.currentEditor()).string = renamed.lastPathComponent
+        browser.activeID = second.id
+        browser.updateTabActivity()
+        coordinator.apply(try surface(second.left, other))
+        XCTAssertNil(cell.textField?.currentEditor())
+        XCTAssertEqual(cell.textField?.stringValue, other.lastPathComponent)
+        try await until { FileManager.default.fileExists(atPath: renamed.path) }
+        XCTAssertEqual(try Data(contentsOf: renamed), Data([1]))
+        XCTAssertEqual(try Data(contentsOf: other), Data([2]))
+    }
+
+    @MainActor
+    func testRapidTabSwitchRestoresOffsetAndColumnWidthOnlyForFinalPane() async throws {
+        _ = NSApplication.shared
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let entries = try (0..<48).map { i in
+            let url = root.appendingPathComponent("\(i).txt")
+            try Data().write(to: url)
+            return try FileEntry(url)
+        }
+        let indexes = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($1.id, $0) })
+        let browser = Browser()
+        let a = Pane(location: nil, showHidden: false)
+        let b = Pane(location: nil, showHidden: false)
+        func surface(_ pane: Pane, width: CGFloat) -> FileSurface {
+            FileSurface(browser: browser, pane: pane, entries: entries, selection: [entries[0].id], extensions: true,
+                        checkboxes: false, search: false, sort: .name, ascending: true,
+                        visibleColumns: [.modified], columnWidths: [.name: width], grouping: .none,
+                        renameRequest: 0, focusRequest: 0, revealSelection: 0, scrollRequest: 0, marked: [],
+                        rowsRevision: 1, rowIndexes: indexes)
+        }
+        let first = surface(a, width: 260)
+        let second = surface(b, width: 340)
+        let coordinator = first.makeCoordinator()
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 650, height: 230))
+        coordinator.makeTable(in: scroll)
+        coordinator.attach(scroll)
+        defer { coordinator.detach() }
+        let table = try XCTUnwrap(scroll.documentView as? FileTable)
+        let column = try XCTUnwrap(table.tableColumn(withIdentifier: .init("name")))
+        coordinator.apply(first)
+        scroll.layoutSubtreeIfNeeded()
+        a.offsets[a.surfaceLayout] = CGPoint(x: 0, y: 140)
+        b.offsets[b.surfaceLayout] = CGPoint(x: 0, y: 420)
+        coordinator.apply(second)
+        coordinator.apply(first)
+        await Task.yield()
+        try await until { scroll.contentView.bounds.minY == 140 }
+        XCTAssertEqual(column.width, 260)
+        XCTAssertEqual(b.offsets[b.surfaceLayout]?.y, 420)
+        coordinator.apply(second)
+        try await until { scroll.contentView.bounds.minY == 420 }
+        XCTAssertEqual(column.width, 340)
+        XCTAssertEqual(a.offsets[a.surfaceLayout]?.y, 140)
+    }
+
+    @MainActor
+    func testSharedBrowseTreeRestoresEachPaneExpansionWithoutReloadingTheRoot() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let child = root.appendingPathComponent("branch", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        let first = Pane(location: nil, showHidden: false)
+        let second = Pane(location: nil, showHidden: false)
+        let tree = FolderTreeState()
+        tree.bind(first, root: root, hidden: false)
+        try await until { tree.outline.children(of: root.path).count == 1 }
+        let version = try XCTUnwrap(tree.outline.listings[root.path]?.version)
+        tree.outline.setExpanded(child, expanded: true, showHidden: false)
+        tree.pendingReveal = child.path
+        tree.bind(second, root: root, hidden: false)
+        XCTAssertNil(tree.pendingReveal)
+        XCTAssertFalse(tree.outline.isExpanded(child.path))
+        tree.bind(first, root: root, hidden: false)
+        XCTAssertTrue(tree.outline.isExpanded(child.path))
+        XCTAssertEqual(tree.outline.listings[root.path]?.version, version)
+        let added = root.appendingPathComponent("added", isDirectory: true)
+        try FileManager.default.createDirectory(at: added, withIntermediateDirectories: false)
+        DirectoryChanges.shared.submit(DirectoryChange(paths: [added]))
+        try await until { tree.outline.children(of: root.path).count == 2 }
+        tree.outline.setExpanded(root, expanded: false, showHidden: false)
+        tree.bind(second, root: root, hidden: false)
+        XCTAssertTrue(tree.outline.isExpanded(root.path))
+        tree.bind(first, root: root, hidden: false)
+        XCTAssertFalse(tree.outline.isExpanded(root.path))
+        tree.bind(second, root: root, hidden: false)
+        tree.bind(first, root: root, hidden: false, showsRoot: false)
+        XCTAssertTrue(tree.outline.isExpanded(root.path))
+    }
+
+    @MainActor
+    func testBrowseTreeOrderChangeDoesNotStrandPendingRefresh() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let child = root.appendingPathComponent("a", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        let outline = DirectoryOutline(foldersOnly: true)
+        outline.setExpanded(root, expanded: true, showHidden: false)
+        try await until { outline.children(of: root.path).count == 1 }
+
+        // Queue a refresh behind the sort, then change tabs before either
+        // background result can return to the main actor.
+        outline.setOrder(DirectoryTreeOrder(ascending: false))
+        let added = root.appendingPathComponent("b", isDirectory: true)
+        try FileManager.default.createDirectory(at: added, withIntermediateDirectories: false)
+        DirectoryChanges.shared.submit(DirectoryChange(paths: [added], immediate: true))
+        outline.setOrder(DirectoryTreeOrder())
+        try await until { outline.children(of: root.path).map(\.name) == ["a", "b"] }
+    }
+
+    @MainActor
     func testUncachedNavigationHidesOldRowsAndHandlesEmptyAndNonemptyDestinations() throws {
         _ = NSApplication.shared
         let root = try makeDirectory()
@@ -1472,8 +1756,8 @@ final class DirectoryPerformanceTests: XCTestCase {
         let table = FolderTreeTable.Table()
         scroll.documentView = table
         let parent = FolderTree.Row(folder: .init(url: root), depth: 0, kind: .hiddenRoot)
-        func apply(_ rows: [FolderTree.Row], revision: Int, reveal: String? = nil) {
-            let source = FolderTreeTable(browser: browser, pane: browser.pane, tree: tree, rows: [parent] + rows,
+        func apply(_ rows: [FolderTree.Row], revision: Int, reveal: String? = nil, pane: Pane? = nil) {
+            let source = FolderTreeTable(browser: browser, pane: pane ?? browser.pane, tree: tree, rows: [parent] + rows,
                                          revision: revision, selectedPath: reveal, revealPath: reveal, showsRoot: false,
                                          hidden: false, icons: .system, iconRevision: 0)
             table.apply(source, theme: .standard, light: true)
@@ -1494,7 +1778,11 @@ final class DirectoryPerformanceTests: XCTestCase {
         }
         apply([children[0]], revision: 3)
         XCTAssertEqual((view(1) as? FolderTreeTable.Cell)?.textField?.stringValue, "folder-0")
-        apply(children, revision: 4, reveal: children[519].folder.url.path)
+        let next = Pane(location: nil, showHidden: false)
+        let path = children[519].folder.url.path
+        // Switching tabs delivers the target before the expanded rows.
+        apply([children[0]], revision: 3, reveal: path, pane: next)
+        apply(children, revision: 4, reveal: path, pane: next)
         XCTAssertEqual(table.numberOfRows, 521)
         XCTAssertEqual(table.selectedRow, 520)
         XCTAssertTrue(table.rows(in: table.visibleRect).contains(520))

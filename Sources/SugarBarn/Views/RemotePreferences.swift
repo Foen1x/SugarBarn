@@ -11,6 +11,15 @@ struct RemotePreferences: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let request = library.remoteSetup.request {
+                RemoteAssistant(request: request)
+            } else { management }
+        }
+        .background(theme.surfaceColor)
+    }
+
+    private var management: some View {
+        VStack(spacing: 0) {
             HStack(spacing: 4) {
                 sectionButton("SSH 连接", icon: "server.rack", mappings: false)
                     .settingsShortcut(.showSSHConnections)
@@ -32,7 +41,9 @@ struct RemotePreferences: View {
 
     private func sectionButton(_ title: String, icon: String, mappings: Bool) -> some View {
         let selected = library.editingRemoteMaps == mappings
-        return Button { library.editingRemoteMaps = mappings } label: {
+        return Button {
+            if !selected && library.remoteSetup.leave() { library.editingRemoteMaps = mappings }
+        } label: {
             Label(title, systemImage: icon)
                 .font(.callout.weight(selected ? .semibold : .regular))
                 .padding(.horizontal, 11).padding(.vertical, 6)
@@ -48,7 +59,11 @@ struct RemotePreferences: View {
             RemoteSettingsList("SSH 连接", createLabel: "新建连接", removeLabel: "移除连接",
                                canRemove: library.selectedSSHConnectionID != nil,
                                shortcuts: (.addSSHConnection, .removeSSHConnection), create: beginNew, remove: { confirmingRemoval = true }) {
-                List(library.sshConnections, selection: $library.selectedSSHConnectionID) { connection in
+                List(library.sshConnections, selection: Binding(get: { library.selectedSSHConnectionID }, set: { next in
+                    if let next, next != library.selectedSSHConnectionID, library.remoteSetup.editor?.mayLeave() != false {
+                        library.selectedSSHConnectionID = next
+                    }
+                })) { connection in
                     RemoteSettingsRow(title: connection.name,
                                       subtitle: connection.source == .openSSH ? connection.alias : connection.host,
                                       icon: "network").tag(connection.id)
@@ -98,7 +113,11 @@ struct RemotePreferences: View {
             }
         }
         .confirmationDialog("移除这个连接？", isPresented: $confirmingRemoval, presenting: draft) { connection in
-            Button("移除连接", role: .destructive) { remove(connection) }
+            Button("移除连接", role: .destructive) {
+                if library.remoteSetup.editor?.mayLeave() != false {
+                    if let current = library.sshConnections.first(where: { $0.id == connection.id }) { remove(current) }
+                }
+            }
             Button("取消", role: .cancel) {}
         }
         .alert("无法移除连接", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
@@ -107,6 +126,7 @@ struct RemotePreferences: View {
     }
 
     private func beginNew() {
+        guard library.remoteSetup.editor?.mayLeave() != false else { return }
         library.selectedSSHConnectionID = nil
         draft = SSHConnection()
     }
@@ -228,11 +248,17 @@ struct RemoteSettingsHeading: View {
 struct SSHConnectionEditor: View {
     @Environment(\.appTheme) private var theme
     private let onSave: ((SSHConnection) -> Void)?
+    private let wizard: ((SSHConnection, SSHProbe) -> Void)?
+    @State private var editGuard = RemoteEditGuard()
+    @State private var original: SSHConnection?
+    @State private var baseline: SSHConnection
+    @State private var testedInput: [String]?
     @Environment(\.dismiss) private var dismiss
     @State private var draft: SSHConnection
     @State private var password = ""
     @State private var remember: Bool
     @State private var testRoot = ""
+    @State private var savedTestRoot = ""
     @State private var effective: SSHResolvedEndpoint?
     @State private var resolvedInput: [String]?
     @State private var result: RemoteProbeOutcome?
@@ -243,7 +269,11 @@ struct SSHConnectionEditor: View {
     @State private var savedRemember: Bool?
     @State private var pendingApproval: SSHHostChallenge?
 
-    init(connection: SSHConnection, testRoot: String = "", onSave: ((SSHConnection) -> Void)? = nil) {
+    init(connection: SSHConnection, testRoot: String = "", onSave: ((SSHConnection) -> Void)? = nil,
+         wizard: ((SSHConnection, SSHProbe) -> Void)? = nil) {
+        self.wizard = wizard
+        _original = State(initialValue: Library.shared.sshConnections.first { $0.id == connection.id })
+        _baseline = State(initialValue: connection)
         _draft = State(initialValue: connection)
         _remember = State(initialValue: connection.credentialID != nil)
         _testRoot = State(initialValue: testRoot)
@@ -279,7 +309,7 @@ struct SSHConnectionEditor: View {
                         }
                     }
                 }
-                if onSave != nil {
+                if onSave != nil && wizard == nil {
                     Section("高级") {
                         Toggle("允许旧 SCP 仅传输已知路径", isOn: $draft.permitsLegacySCP)
                     }
@@ -303,7 +333,9 @@ struct SSHConnectionEditor: View {
                 if onSave == nil { Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction) }
                 Button("测试连接") { startTest() }.settingsShortcut(.testSSHConnection).disabled(testing)
                 if onSave != nil {
-                    Button("保存连接", action: save).settingsShortcut(.saveSSHConnection).disabled(testing || resolvedInput != endpointInputID)
+                    Button(wizard == nil ? "保存连接" : "保存连接并继续") { _ = save() }
+                        .settingsShortcut(.saveSSHConnection)
+                        .disabled(testing || resolvedInput != endpointInputID || (wizard != nil && !verified))
                         .buttonStyle(AppButtonStyle.prominent)
                 }
             }
@@ -315,10 +347,28 @@ struct SSHConnectionEditor: View {
             if onSave == nil { startTest() }
             else { await refreshEffective() }
         }
-        .onDisappear { cancellation.cancel() }
+        .onAppear {
+            guard onSave != nil else { return }
+            editGuard.dirty = {
+                draft != baseline || !password.isEmpty || remember != (savedRemember ?? (baseline.credentialID != nil))
+                    || !testRoot.utf8.elementsEqual(savedTestRoot.utf8)
+            }
+            editGuard.save = { save(advance: false) }
+            Library.shared.remoteSetup.editor = editGuard
+        }
+        .onDisappear {
+            cancellation.cancel()
+            password = ""
+            editGuard.dirty = { false }
+            editGuard.save = { false }
+            if Library.shared.remoteSetup.editor === editGuard { Library.shared.remoteSetup.editor = nil }
+            if onSave != nil && original == nil && !Library.shared.sshConnections.contains(where: { $0.id == draft.id }) {
+                try? FileManager.default.removeItem(at: RemoteAuthentication.trustDirectory(for: draft.id))
+            }
+        }
         .onChange(of: endpointInputID) { _, _ in result = nil }
-        .onChange(of: testRoot) { _, _ in result = nil }
-        .onChange(of: password) { _, _ in result = nil }
+        .onChange(of: Array(testRoot.utf8)) { _, _ in result = nil }
+        .onChange(of: remember) { _, _ in result = nil }
         .onChange(of: draft.authentication) { _, _ in password = "" }
         .confirmationDialog("信任这个 SSH 主机指纹？", isPresented: Binding(
             get: { pendingApproval != nil },
@@ -353,6 +403,13 @@ struct SSHConnectionEditor: View {
         }
     }
 
+    private var passwordInput: Binding<String> {
+        Binding(get: { password }, set: { value in
+            if !value.utf8.elementsEqual(password.utf8) { result = nil }
+            password = value
+        })
+    }
+
     private var authenticationFields: some View {
         Section("认证") {
             Picker("认证方式", selection: $draft.authentication) {
@@ -364,10 +421,10 @@ struct SSHConnectionEditor: View {
                         .settingsShortcut(.chooseSSHKey)
                         .lineLimit(1).truncationMode(.middle)
                 }
-                SecureField("私钥口令（可选，在本次运行中记住）", text: $password)
+                SecureField("私钥口令（可选，在本次运行中记住）", text: passwordInput)
             }
             if draft.authentication == .password {
-                SecureField(draft.credentialID == nil ? "密码" : "新密码（可选）", text: $password).accessibilityLabel("密码")
+                SecureField(draft.credentialID == nil ? "密码" : "新密码（可选）", text: passwordInput).accessibilityLabel("密码")
                 Toggle("在系统钥匙串中记住密码", isOn: $remember)
             }
         }
@@ -395,6 +452,7 @@ struct SSHConnectionEditor: View {
     }
 
     private func refreshEffective() async {
+        error = nil
         effective = nil
         resolvedInput = nil
         let connection = draft
@@ -407,18 +465,41 @@ struct SSHConnectionEditor: View {
                     try connection.normalized().resolve(cancel: flag)
                 }.value
             } onCancel: { flag.cancel() }
-            if !Task.isCancelled { effective = endpoint; resolvedInput = input }
-        } catch {}
+            if !Task.isCancelled, endpointInputID == input, testedInput != input || result == nil {
+                effective = endpoint
+                resolvedInput = input
+            }
+        } catch {
+            guard !Task.isCancelled, input == endpointInputID, !testing, result == nil else { return }
+            if connection.source == .openSSH ? !connection.alias.isEmpty : !connection.host.isEmpty && !connection.account.isEmpty {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
-    private func save() {
+    private var verified: Bool {
+        guard let result else { return false }
+        return testedInput == endpointInputID && result.probe.endpoint == effective &&
+            result.probe.sftp.available && !result.hostChanged && result.challenge == nil
+    }
+
+    private func save(advance: Bool = true) -> Bool {
         do {
-            guard let onSave, let effective, resolvedInput == endpointInputID else { return }
+            guard let onSave, !testing, let effective, resolvedInput == endpointInputID else {
+                throw FileProblem("请检查连接字段，等待解析或测试结束。")
+            }
+            if wizard != nil && !verified { throw FileProblem("请先测试连接并确认 SFTP 可用。") }
+            guard original == Library.shared.sshConnections.first(where: { $0.id == draft.id }) else {
+                throw FileProblem("连接已变更，请重新选择。")
+            }
             var connection = try draft.normalized()
             if connection.authentication == .key, connection.identityFile == nil {
                 throw FileProblem("请选择 SSH 私钥。")
             }
             for mapping in Library.shared.remoteMappings where mapping.connectionID == connection.id {
+                if !RemoteTransfers.shared.activeTasks(in: mapping.id).isEmpty {
+                    throw FileProblem("请先结束共享此连接的映射中的传输。")
+                }
                 if let issue = RemoteMounts.shared.editIssue(mapping) { throw FileProblem(issue) }
             }
             try RemoteCredentials.shared.save(password.isEmpty ? nil : password, for: &connection, endpoint: effective, remember: remember)
@@ -426,16 +507,22 @@ struct SSHConnectionEditor: View {
             password = ""
             error = nil
             saved = connection
+            original = connection
+            baseline = connection
             savedRemember = remember
+            savedTestRoot = testRoot
             onSave(connection)
             if let probe = result?.probe {
                 RemoteSessions.shared.recordSuccessfulProbe(probe, configuration: connection)
+                if advance { wizard?(connection, probe) }
             }
-        } catch { self.error = error.localizedDescription }
+            return true
+        } catch { self.error = error.localizedDescription; return false }
     }
 
     private func startTest(reviewNewKey: Bool = false, approval: SSHHostChallenge? = nil) {
         do {
+            let input = endpointInputID
             let connection = try draft.normalized()
             let entered = connection.authentication != .automatic && !password.isEmpty ? password : nil
             if let entered, entered.contains(where: \.isNewline) { throw FileProblem("密码不能包含换行。") }
@@ -451,6 +538,7 @@ struct SSHConnectionEditor: View {
                     let endpoint = try await Task.detached(priority: .userInitiated) {
                         try connection.resolve(cancel: flag)
                     }.value
+                    try flag.check()
                     let secret = try entered ?? RemoteCredentials.shared.passphrase(for: connection)
                         ?? RemoteCredentials.shared.password(for: connection, endpoint: endpoint)
                     let outcome = try await Task.detached(priority: .userInitiated) {
@@ -458,6 +546,8 @@ struct SSHConnectionEditor: View {
                                                        approval: approval, cancel: flag)
                     }.value
                     if !flag.isCancelled {
+                        testedInput = input
+                        resolvedInput = input
                         result = outcome
                         effective = outcome.probe.endpoint
                         if entered == nil {
@@ -470,5 +560,78 @@ struct SSHConnectionEditor: View {
                 if !flag.isCancelled { testing = false }
             }
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct RemoteAssistant: View {
+    let request: RemoteSetupRequest
+    @Bindable private var library = Library.shared
+    private var setup: RemoteSetup { library.remoteSetup }
+    @State private var resolved: [UUID: SSHResolvedEndpoint] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(setup.mapping == nil ? "1 · 选择并测试 SSH 连接" : "2 · 选择远程目录").font(.headline)
+                Spacer()
+                if setup.mapping != nil { Button("返回连接") { setup.choose(setup.connection) } }
+                Button("取消添加") { setup.leave() }.keyboardShortcut(.cancelAction)
+            }.padding(.horizontal).padding(.top, 12)
+            if let mapping = setup.mapping, let endpoint = setup.verifiedEndpoint {
+                Text("已保存的共享连接会保留。请浏览并选择可读的目录，或验证输入的路径。")
+                    .foregroundStyle(.secondary).padding(.horizontal)
+                RemoteMappingEditor(mapping: mapping, verified: endpoint, save: { saved in
+                    setup.finish(saved, requestID: request.id)
+                }, duplicate: { _ in }).id(mapping.id)
+            } else {
+                HStack {
+                    Picker("使用连接", selection: Binding(get: { setup.connection?.id }, set: { id in
+                        if let id, let next = library.sshConnections.first(where: { $0.id == id }) { setup.choose(next) }
+                    })) {
+                        Text("请选择已有连接").tag(UUID?.none)
+                        ForEach(library.sshConnections) { connection in
+                            Text(title(connection)).tag(Optional(connection.id))
+                        }
+                        if let current = setup.connection, !library.sshConnections.contains(where: { $0.id == current.id }) {
+                            Text("新建 SSH 连接").tag(Optional(current.id))
+                        }
+                    }
+                    Button("新建连接") { setup.choose(request.newConnection) }
+                }.padding(.horizontal)
+                Text("确认指纹会更新主机信任。继续后将保存共享连接，即使随后取消选择目录也会保留。")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+                if let connection = setup.connection {
+                    SSHConnectionEditor(connection: connection, onSave: { saved in
+                        if let i = library.sshConnections.firstIndex(where: { $0.id == saved.id }) { library.sshConnections[i] = saved }
+                        else { library.sshConnections.append(saved) }
+                        library.selectedSSHConnectionID = saved.id
+                    }, wizard: { saved, probe in
+                        setup.continueWith(saved, endpoint: probe.endpoint, home: probe.home, requestID: request.id)
+                    }).id(connection.id)
+                } else {
+                    ContentUnavailableView("请选择连接或新建连接", systemImage: "server.rack")
+                }
+            }
+        }
+        .task(id: library.sshConnections) {
+            let connections = library.sshConnections
+            let flag = CancellationFlag()
+            let endpoints = await withTaskCancellationHandler {
+                await Task.detached {
+                    var map = request.matches
+                    for item in connections where !flag.isCancelled {
+                        map[item.id] = try? item.resolve(cancel: flag)
+                    }
+                    return map
+                }.value
+            } onCancel: { flag.cancel() }
+            if !Task.isCancelled { resolved = endpoints }
+        }
+    }
+
+    private func title(_ connection: SSHConnection) -> String {
+        let roots = library.remoteMappings.filter { $0.connectionID == connection.id }.map(\.remoteRoot.absolute)
+        let endpoint = resolved[connection.id]?.label ?? connection.alias
+        return ([connection.name, endpoint] + roots).joined(separator: " · ")
     }
 }

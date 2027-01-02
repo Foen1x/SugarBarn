@@ -60,7 +60,7 @@ struct ToolbarLayout: Codable, Equatable {
     var commandIDs: Set<String> {
         var keys = Set<String>()
         for item in items {
-            guard let key = item.key else { continue }
+            guard item.kind == .command, let key = item.key, Self.availableKeys.contains(key) else { continue }
             if let group = ToolbarLayoutGroup(rawValue: key) { keys.formUnion(group.keys) }
             else { keys.insert(key) }
         }
@@ -76,7 +76,7 @@ struct ToolbarLayout: Codable, Equatable {
     static let catalog = ["folder", "text", "copy", "cut", "paste", "rename", "preview", "collect", "compress", "extract",
                           "share", "trash", "undo", "copyAcross", "moveAcross", "compare", "directorySync", "split", "windowLayout", "listLayout",
                           "sort.name", "sort.type", "sort.size", "sort.modified", "sort.location", "hidden", "inspector", "stack", "pairRemote",
-                          "terminal", "systemTerminal", "tasks", "refresh", "currentPath", "pin"]
+                          "terminal", "systemTerminal", "tasks", "refresh", "currentPath", "pin", "gitStatus", "externalDiff", "checksum"]
 
     static let productDefault: ToolbarLayout = {
         let groups = [
@@ -114,14 +114,54 @@ struct ToolbarLayout: Codable, Equatable {
             + CGFloat(groups.count - 1) * 5 + Self.customizeWidth + Self.overflowWidth
     }
 
-    func fitted(to width: CGFloat, split: Bool) -> (visible: [ToolbarItem], overflow: [ToolbarItem], compressed: Bool) {
-        let items = trimmed(split ? items : items.filter { !Self.splitCommands.contains($0.key ?? "") })
+    enum Destination: String {
+        case visible = "可见", overflow = "更多", splitOnly = "仅双窗格", merged = "已合并", unsupported = "未知命令"
+    }
+
+    struct Fit {
+        let visible: [ToolbarItem]
+        let overflow: [ToolbarItem]
+        let compressed: Bool
+
+        func destination(_ item: ToolbarItem) -> Destination {
+            if visible.contains(where: { $0.id == item.id }) { return .visible }
+            if overflow.contains(where: { $0.id == item.id }) && item.kind != .flexibleSpace { return .overflow }
+            if item.kind != .command { return .merged }
+            return ToolbarLayout.splitCommands.contains(item.key ?? "") ? .splitOnly : .unsupported
+        }
+
+        enum Entry: Equatable { case heading(String), command(String), separator }
+
+        var menu: [Entry] {
+            let hasText = overflow.contains { $0.key == "text" }
+            var entries: [Entry] = []
+            for item in overflow {
+                if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
+                    entries.append(.heading(group.name))
+                    entries += group.keys.map(Entry.command)
+                } else if let key = item.key {
+                    entries.append(.command(key))
+                    if key == "folder", !hasText { entries.append(.command("text")) }
+                } else if item.kind == .separator { entries.append(.separator) }
+            }
+            return entries
+        }
+    }
+
+    private static let availableKeys = Set(catalog)
+
+    func fitted(to width: CGFloat, split: Bool) -> Fit {
+        let items = trimmed(items.filter { item in
+            guard item.kind == .command else { return true }
+            guard let key = item.key, Self.availableKeys.contains(key) else { return false }
+            return split || !Self.splitCommands.contains(key)
+        })
         let available = max(0, width - Self.customizeWidth)
         func cost(_ items: [ToolbarItem], compressed: Bool) -> CGFloat {
             items.reduce(CGFloat.zero) { $0 + self.width(of: $1, compressed: compressed) + 4 }
         }
-        if cost(items, compressed: false) <= available { return (items, [], false) }
-        if cost(items, compressed: true) <= available { return (items, [], true) }
+        if cost(items, compressed: false) <= available { return Fit(visible: items, overflow: [], compressed: false) }
+        if cost(items, compressed: true) <= available { return Fit(visible: items, overflow: [], compressed: true) }
 
         var visible: [ToolbarItem] = []
         var used: CGFloat = 0
@@ -130,7 +170,7 @@ struct ToolbarLayout: Codable, Equatable {
             if used > max(0, available - Self.overflowWidth) { break }
             visible.append(item)
         }
-        return (trimmed(visible), trimmed(Array(items.dropFirst(visible.count))), true)
+        return Fit(visible: trimmed(visible), overflow: trimmed(Array(items.dropFirst(visible.count))), compressed: true)
     }
 
     private func trimmed(_ items: [ToolbarItem]) -> [ToolbarItem] {
@@ -237,9 +277,12 @@ extension Browser {
 
     private func currentToolbarCommands(only keys: Set<String>?) -> [String: FileCommand] {
         let pane = pane
-        let overrides: Set<String> = ["terminal", "refresh", "currentPath", "pin"]
+        let overrides: Set<String> = ["terminal", "refresh", "currentPath", "pin", "gitStatus"]
         let actions = searchableActions(includeContext: false, commandIDs: keys?.subtracting(overrides))
         var commands = Dictionary(uniqueKeysWithValues: actions.map { ($0.id, $0.command) })
+        if keys?.contains("gitStatus") != false {
+            commands["gitStatus"] = gitStatusCommand(pane: pane, entries: pane.selected)
+        }
         if keys?.contains("terminal") != false {
             if let remote = pane.remoteLocation {
                 commands["terminal"] = remoteTerminalCommand(at: remote)
@@ -350,6 +393,9 @@ func toolbarButtonTitle(_ key: String?, commandTitle: String) -> String {
 
 func toolbarCommandIcon(_ key: String?) -> String {
     switch key {
+    case "gitStatus": "point.3.connected.trianglepath.dotted"
+    case "externalDiff": "arrow.left.arrow.right"
+    case "checksum": "number"
     case "folder": "folder.badge.plus"
     case "text": "doc.badge.plus"
     case "copy", "copyAcross": "document.on.document"

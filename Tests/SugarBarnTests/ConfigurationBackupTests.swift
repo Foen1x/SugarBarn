@@ -6,6 +6,137 @@ import XCTest
 final class ConfigurationBackupTests: XCTestCase {
     private let header = "format = \"sugarbarn-config\"\nschema_version = 1\n"
 
+    @MainActor
+    func testDraftInheritanceIndependentDefaultsAndOptimisticBatch() throws {
+        let library = Library.shared
+        let saved = (library.namedWorkspaces, library.menuLayouts, library.toolbarLayout)
+        defer { (library.namedWorkspaces, library.menuLayouts, library.toolbarLayout) = saved }
+        let one = UUID(), two = UUID()
+        let original = [MenuPlacement(id: "open", section: .more)]
+        library.menuLayouts = [.file: original]
+        library.namedWorkspaces = [one, two].map { id in
+            NamedWorkspace(id: id, name: id.uuidString, snapshot: .init(tabs: [
+                .init(left: nil, right: nil, split: false, onRight: false)
+            ], active: 0, namedID: id), menuOverrides: [.file: original])
+        }
+        let file = LayoutDraft.Target(workspace: true, object: .file)
+        let folder = LayoutDraft.Target(workspace: false, object: .directory)
+        let local = LayoutDraft.Target(workspace: true, object: nil)
+        let first = LayoutDraft(workspaceID: one)
+        first.visit(file)
+        first.followGlobal(file)
+        XCTAssertEqual(first.changes, [file])
+        try first.commit()
+        let second = LayoutDraft(workspaceID: two)
+        second.visit(file)
+        second.reset(file)
+        try second.commit()
+
+        first.visit(folder)
+        first.edit(file.global, from: .menu(original), to: .menu(MenuObject.file.defaults))
+        first.edit(folder, from: .menu(MenuObject.directory.defaults), to: .menu(original))
+        XCTAssertEqual(first.menu(file), MenuObject.file.defaults)
+        XCTAssertEqual(first.menu(folder), original)
+        XCTAssertEqual(library.menuLayouts, [.file: original])
+        library.menuLayouts[.directory] = []
+        XCTAssertThrowsError(try first.commit())
+        XCTAssertEqual(library.menuLayouts[.file], original)
+        first.reload(folder)
+        try first.commit()
+        let export = ConfigurationBackup(namedWorkspaces: library.namedWorkspaces, menus: library.menuLayouts)
+        let restored = try ConfigurationBackup.decode(export.encoded(), over: .init()).configuration
+        XCTAssertNil(restored.namedWorkspaces[0].menuOverrides?[.file])
+        XCTAssertEqual(restored.namedWorkspaces[1].menuOverrides?[.file], [])
+        XCTAssertEqual(restored.menus[.file], MenuObject.file.defaults)
+
+        first.edit(file, from: .menu(MenuObject.file.defaults), to: .menu(original))
+        library.menuLayouts[.file] = []
+        XCTAssertThrowsError(try first.commit())
+        first.reload(file)
+        first.visit(local)
+        let layout = first.toolbar(local)
+        var next = layout
+        next.items.append(ToolbarItem("folder"))
+        first.edit(local, from: .toolbar(layout), to: .toolbar(next))
+        var undo = layout
+        for index in undo.items.indices { undo.items[index].id = UUID() }
+        first.edit(local, from: .toolbar(next), to: .toolbar(undo))
+        XCTAssertTrue(first.changes.isEmpty)
+        first.reset(local)
+        first.reset(folder)
+        library.namedWorkspaces.removeFirst()
+        XCTAssertThrowsError(try first.commit())
+        XCTAssertEqual(library.menuLayouts[.directory], [])
+    }
+
+    @MainActor
+    func testRestoredWorkspaceDraftDoesNotBlockAnUnrelatedSave() throws {
+        let library = Library.shared
+        let old = (library.namedWorkspaces, library.menuLayouts)
+        defer { (library.namedWorkspaces, library.menuLayouts) = old }
+        let id = UUID()
+        let local = [MenuPlacement(id: "open", section: .more)]
+        let global = [MenuPlacement(id: "open", section: .primary)]
+        library.namedWorkspaces = [NamedWorkspace(id: id, name: "test", snapshot: .init(tabs: [], active: 0),
+                                                  menuOverrides: [.file: local])]
+        library.menuLayouts = [.file: global, .directory: global]
+        let session = LayoutDraft(workspaceID: id)
+        let file = LayoutDraft.Target(workspace: true, object: .file)
+        let folder = LayoutDraft.Target(workspace: false, object: .directory)
+        session.visit(file)
+        session.visit(folder)
+        session.followGlobal(file)
+        session.edit(file, from: .menu(global), to: .menu(local))
+        session.reset(folder)
+        library.menuLayouts[.file] = []
+        XCTAssertEqual(session.changes, [folder])
+        XCTAssertTrue(session.conflicts.isEmpty)
+        try session.commit()
+        XCTAssertEqual(library.namedWorkspaces.first?.menuOverrides?[.file], local)
+        XCTAssertEqual(library.menuLayouts[.file], [])
+        XCTAssertNil(library.menuLayouts[.directory])
+    }
+
+    @MainActor
+    func testDraftPreservesUnknownCommandsAndRejectsInvalidOrHiddenFixedItems() throws {
+        let library = Library.shared
+        let old = (library.menuLayouts, library.toolbarLayout)
+        defer { (library.menuLayouts, library.toolbarLayout) = old }
+        let layout = ToolbarLayout(items: [.init("future"), .init("folder")])
+        let unknown = MenuPlacement(id: "extension.test", section: .more)
+        library.menuLayouts = [.file: [unknown]]
+        library.toolbarLayout = layout
+        let session = LayoutDraft(workspaceID: nil)
+        let file = LayoutDraft.Target(workspace: false, object: .file)
+        let bar = LayoutDraft.Target(workspace: false, object: nil)
+        session.visit(file)
+        session.visit(bar)
+        try session.commit()
+        XCTAssertEqual(library.menuLayouts[.file], [unknown])
+        let base = MenuObject.file.placements(stored: session.menu(file), scene: nil)
+        session.edit(file, from: .menu(base), to: .menu(base + [.init(id: "unknown", section: .primary)]))
+        var changed = layout
+        changed.style = .labeled
+        session.edit(bar, from: .toolbar(layout), to: .toolbar(changed))
+        XCTAssertThrowsError(try session.commit())
+        XCTAssertEqual(library.toolbarLayout, layout)
+        var entries = base
+        let index = try XCTUnwrap(entries.firstIndex { $0.id == "copyName" })
+        entries[index].section = .hidden
+        session.edit(file, from: .menu(base), to: .menu(entries))
+        XCTAssertThrowsError(try session.commit())
+        entries = base
+        entries.swapAt(1, 2)
+        session.edit(file, from: .menu(base), to: .menu(entries))
+        try session.commit()
+        XCTAssertEqual(library.menuLayouts[.file]?.first, unknown)
+        XCTAssertEqual(library.toolbarLayout?.items, layout.items)
+        let backup = ConfigurationBackup(toolbar: library.toolbarLayout, menus: library.menuLayouts)
+        let imported = try ConfigurationBackup.decode(backup.encoded(), over: .init()).configuration
+        XCTAssertEqual(imported.menus[.file], entries)
+        XCTAssertEqual(imported.toolbar, changed)
+    }
+
     func testBundlePreferenceMigrationKeepsExistingValuesAndRunsOnlyOnce() {
         let defaults = UserDefaults.standard
         let previous = "app.tangorai.sugarbarn.test.previous.\(UUID())"

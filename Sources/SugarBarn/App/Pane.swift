@@ -531,6 +531,7 @@ final class Pane: Identifiable {
     @ObservationIgnored var renameItem: FileReference?
     var focusRequest = 0
     @ObservationIgnored var offsets: [FileSurfaceLayout: CGPoint] = [:]
+    @ObservationIgnored var browseTreeExpansion: (root: String, paths: Set<String>)?
     @ObservationIgnored private var rowRequestRevision = 0
     @ObservationIgnored private var preparingRows = false
     @ObservationIgnored private var pendingRows: RowRequest?
@@ -575,7 +576,7 @@ final class Pane: Identifiable {
     @ObservationIgnored private var sortObserver: NSObjectProtocol?
     @ObservationIgnored private var searchNeedsRefresh = false
     @ObservationIgnored private var completingSearch = false
-    @ObservationIgnored private var observing = true
+    @ObservationIgnored private(set) var observing = true
     @ObservationIgnored private var evicted = false
     @ObservationIgnored private var needsObservation = true
     @ObservationIgnored private var restoreScroll = false
@@ -881,6 +882,9 @@ final class Pane: Identifiable {
                 evicted = false
             }
         } else {
+            // A pending request is for the visible editor only. An active edit
+            // already belongs to the coordinator that started it.
+            renameItem = nil
             outline.suspend()
             let refreshPending = refreshSchedule.hasPending
             directoryNeedsRefresh = true

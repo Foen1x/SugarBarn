@@ -277,6 +277,14 @@ extension Browser {
         }
     }
 
+    func copyNamesCommand(_ entries: [FileEntry]) -> FileCommand {
+        FileCommand(title: "复制名称", icon: "textformat", key: "copyName",
+                    reason: entries.isEmpty ? "请先选择项目" : nil) { [weak self] in
+            guard let self, self.check(entries) else { return }
+            self.copyNames(entries)
+        }
+    }
+
     func pasteCommand(_ directory: URL?) -> FileCommand {
         let reason: String?
         if directory == nil { reason = "当前无可用目录" }
@@ -400,6 +408,11 @@ extension Browser {
     }
 
     func contextCommands(pane: Pane, entries: [FileEntry]) -> (MenuObject, MenuParts) {
+        let (object, defaults) = localCommands(pane: pane, entries: entries)
+        return (object, addingDeveloperTools(to: defaults, pane: pane, entries: entries))
+    }
+
+    private func localCommands(pane: Pane, entries: [FileEntry]) -> (MenuObject, MenuParts) {
         if entries.isEmpty {
             let directory = pane.directory.map { FileReference($0, follow: true) }
             let references = directory.map { [$0] } ?? []
@@ -413,6 +426,7 @@ extension Browser {
         let references = entries.map { FileReference($0.url) }
         func checked(_ commands: [FileCommand]) -> [FileCommand] { commands.map { $0.validating(references) } }
         let open = FileCommand(title: "打开", icon: "arrow.up.forward.app", hint: settings.keys.openHint, key: "open") { self.open(entries) }
+        let name = copyNamesCommand(entries)
         let path = FileCommand(title: entries.count == 1 ? "复制路径" : "复制完整路径", icon: "link", key: "path") {
             guard self.check(entries) else { return }; self.copyPaths(entries.map(\.url))
         }
@@ -423,7 +437,7 @@ extension Browser {
         let stack = stackCommand(entries)
         let preview = previewCommand(entries)
         let rename = renameCommand(entries, pane: pane)
-        let standard = [open, preview, path, stack, rename]
+        let standard = [open, preview, name, path, stack, rename]
         let archive = archiveCommand(entries, in: pane)
         if entries.count > 1 {
             return (.selection, MenuParts(primary: checked(standard + transfers),
@@ -441,7 +455,7 @@ extension Browser {
         ]
         if entry.browsable {
             let directory = directoryCommands(entry.url, at: pane)
-            let first = (pane.showsSource ? [open, locateCommand(entry)] : directory) + [path, stack, rename]
+            let first = (pane.showsSource ? [open, locateCommand(entry)] : directory) + [name, path, stack, rename]
             let additional = (pane.showsSource ? Array(directory.dropFirst()) : []) +
                 [terminalCommand(entry.url), systemTerminalCommand(entry.url)]
             return (pane.showsSource ? .searchResult : .directory, MenuParts(primary: checked(first + transfers),
@@ -459,7 +473,7 @@ extension Browser {
             }
         ], at: 0)
         more.append(.init(title: "加入收藏", icon: "star", key: "favorite") { if self.check([entry]) { self.library.favorite(entry.url) } })
-        var first = pane.showsSource ? [open, locateCommand(entry), path, stack, rename] : standard
+        var first = pane.showsSource ? [open, locateCommand(entry), name, path, stack, rename] : standard
         let extract = archiveCommand(entries, in: pane, extracting: true)
         if extract.enabled { first.append(extract) }
         if pane.showsSource { more.append(preview) }
@@ -537,6 +551,7 @@ extension Browser {
     func directoryNodeCommands(_ url: URL, in pane: Pane) -> MenuParts {
         let reference = FileReference(url, follow: true)
         let entries = (try? FileEntry(url)).map { [$0] } ?? []
+        let name = copyNamesCommand(entries)
         let path = FileCommand(title: "复制路径", icon: "link", key: "path") { self.copyPaths([url]) }
         let details: [FileCommand] = [
             pasteCommand(url),
@@ -547,13 +562,14 @@ extension Browser {
             finderInformationCommand([url]),
             systemTerminalCommand(url)
         ]
-        var commands = directoryCommands(url, at: pane) + [path, stackCommand(entries)]
+        var commands = directoryCommands(url, at: pane) + [name, path, stackCommand(entries)]
         if url.path != "/", (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume != true {
             commands.append(renameCommand(entries, pane: pane, inline: false))
         }
         commands += [copyCommand(entries), copyCommand(entries, cut: true, showsSource: pane.showsSource), shareCommand(entries)]
-        return MenuParts(primary: commands.map { $0.validating([reference]) },
-                         more: details.map { $0.validating([reference]) })
+        let parts = MenuParts(primary: commands.map { $0.validating([reference]) },
+                              more: details.map { $0.validating([reference]) })
+        return entries.isEmpty ? parts : addingDeveloperTools(to: parts, pane: pane, entries: entries)
     }
 
 

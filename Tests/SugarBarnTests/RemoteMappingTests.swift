@@ -194,3 +194,177 @@ final class RemoteMappingTests: XCTestCase {
         XCTAssertThrowsError(try remote.verifyWriteAccess(two, transport: verified, revision: revision))
     }
 }
+
+extension RemoteMappingTests {
+    @MainActor
+    func testAddFlowPreservesRequestUntilExplicitSaveAndDoesNotDuplicate() async throws {
+        let library = Library.shared
+        let old = (library.sshConnections, library.remoteMappings, library.preferencesSection,
+                   library.editingRemoteMaps, library.selectedRemoteMapID)
+        defer {
+            (library.sshConnections, library.remoteMappings, library.preferencesSection,
+             library.editingRemoteMaps, library.selectedRemoteMapID) = old
+        }
+        library.remoteMappings = []
+        library.sshConnections = []
+        let browser = Browser()
+        let flow = RemoteSetup()
+        let request = RemoteSetupRequest(browser, address: try RemoteAddress("sftp://user@example.invalid:2222/target"))
+        XCTAssertTrue(flow.begin(request, in: browser))
+        XCTAssertFalse(flow.begin(request, in: browser))
+        let connection = try XCTUnwrap(flow.connection)
+        XCTAssertEqual(connection.port, 2222)
+        let endpoint = try connection.resolve(cancel: CancellationFlag())
+        XCTAssertFalse(flow.continueWith(connection, endpoint: endpoint, home: nil, requestID: request.id))
+        library.sshConnections = [connection]
+        XCTAssertTrue(flow.continueWith(connection, endpoint: endpoint, home: nil, requestID: request.id))
+        XCTAssertFalse(flow.continueWith(connection, endpoint: endpoint, home: nil, requestID: request.id))
+        let discarded = try XCTUnwrap(flow.mapping)
+        XCTAssertEqual(discarded.remoteRoot, request.address?.path)
+        XCTAssertTrue(flow.leave())
+        flow.finish(discarded, requestID: request.id, open: false)
+        XCTAssertEqual(library.sshConnections, [connection])
+        XCTAssertTrue(library.remoteMappings.isEmpty)
+        let second = RemoteSetupRequest(browser, address: request.address, matches: [connection.id: endpoint])
+        XCTAssertTrue(flow.begin(second, in: browser))
+        XCTAssertEqual(flow.connection, connection)
+        XCTAssertTrue(flow.continueWith(connection, endpoint: endpoint, home: nil, requestID: second.id))
+        let mapping = try XCTUnwrap(flow.mapping)
+        flow.finish(mapping, requestID: second.id, open: false)
+        flow.finish(mapping, requestID: second.id, open: false)
+        XCTAssertEqual(library.remoteMappings, [mapping])
+        XCTAssertNil(flow.request)
+        XCTAssertTrue(second.current(in: browser))
+        browser.addressGeneration += 1
+        XCTAssertFalse(second.current(in: browser))
+        let third = RemoteSetupRequest(browser)
+        browser.openTab(nil)
+        XCTAssertFalse(third.current(in: browser))
+    }
+
+    @MainActor
+    func testGuardRejectsFailedSaveAndHonorsCancelAndDiscard() async throws {
+        let guardModel = RemoteEditGuard()
+        guardModel.dirty = { true }
+        XCTAssertFalse(guardModel.mayLeave { .alertFirstButtonReturn })
+        XCTAssertFalse(guardModel.mayLeave { .alertThirdButtonReturn })
+        XCTAssertTrue(guardModel.mayLeave { .alertSecondButtonReturn })
+        guardModel.save = { true }
+        XCTAssertTrue(guardModel.mayLeave { .alertThirdButtonReturn })
+        guardModel.busy = { true }
+        XCTAssertFalse(guardModel.mayLeave { .alertSecondButtonReturn })
+    }
+
+    @MainActor
+    func testAddressOffersSetupForNoMappingAndReviewForDisabledRoot() async throws {
+        let library = Library.shared
+        let old = (library.sshConnections, library.remoteMappings)
+        defer { (library.sshConnections, library.remoteMappings) = old }
+        let browser = Browser()
+        let connection = SSHConnection(source: .direct, host: "example.invalid", account: "fixture")
+        library.sshConnections = [connection]
+        let disabled = RemoteMapping(name: "disabled", connectionID: connection.id,
+                                     remoteRoot: try RemotePath("/child"), enabled: false)
+        for mappings in [[], [disabled]] as [[RemoteMapping]] {
+            library.remoteMappings = mappings
+            do {
+                try await browser.openAddress("sftp://fixture@example.invalid/child")
+                XCTFail("Expected a setup or review request")
+            } catch let suggestion as RemoteSuggestion {
+                XCTAssertEqual(suggestion.disabled, mappings)
+                XCTAssertEqual(suggestion.request.matches.keys.first, connection.id)
+                XCTAssertTrue(suggestion.request.current(in: browser))
+                XCTAssertNil(browser.pane.remoteLocation)
+            }
+        }
+    }
+
+    @MainActor
+    func testAddressDoesNotPreselectAChangedConnectionWithTheSameID() throws {
+        let library = Library.shared
+        let previous = (library.sshConnections, library.preferencesSection)
+        defer { (library.sshConnections, library.preferencesSection) = previous }
+        let browser = Browser()
+        let original = SSHConnection(name: "A", source: .direct, host: "one.invalid", account: "test")
+        library.sshConnections = [original]
+        let request = RemoteSetupRequest(browser, address: try RemoteAddress("sftp://test@one.invalid/path"),
+                                         matches: [original.id: try original.resolve(cancel: CancellationFlag())])
+        let mapping = RemoteMapping(name: "test", connectionID: original.id, remoteRoot: try RemotePath("/"))
+        XCTAssertTrue(request.canOpen(mapping, in: browser))
+        library.sshConnections[0].host = "other.invalid"
+        XCTAssertFalse(request.canOpen(mapping, in: browser))
+        let flow = RemoteSetup()
+        XCTAssertTrue(flow.begin(request, in: browser))
+        XCTAssertEqual(flow.connection?.host, original.host)
+        XCTAssertNotEqual(flow.connection?.id, original.id)
+    }
+
+    func testDirectoryVerificationIsInvalidatedByEditsAndLateResults() throws {
+        var check = RemoteRootCheck()
+        let home = try RemotePath("/home")
+        let old = check.begin()
+        check.reset()
+        XCTAssertTrue(old.isCancelled)
+        let current = check.begin()
+        XCTAssertFalse(check.finish(old, directory: home))
+        XCTAssertTrue(check.checking)
+        XCTAssertNil(check.readable)
+        XCTAssertTrue(check.finish(current, directory: home))
+        XCTAssertEqual(check.readable, home)
+        check.reset()
+        XCTAssertNil(check.readable)
+        let failed = check.begin()
+        XCTAssertTrue(check.finish(failed, directory: nil))
+        XCTAssertFalse(check.checking)
+        XCTAssertNil(check.readable)
+        check.reset(selected: try RemotePath("/caf\u{e9}"))
+        XCTAssertTrue(check.verified("/caf\u{e9}"))
+        XCTAssertFalse(check.verified("/cafe\u{301}"), "Remote filenames compare byte for byte")
+    }
+
+    @MainActor
+    func testNewWizardSupersedesPendingOpenWithoutDiscardingSavedMapping() async throws {
+        let library = Library.shared
+        let old = (library.sshConnections, library.remoteMappings, library.preferencesSection,
+                   library.editingRemoteMaps, library.selectedRemoteMapID)
+        defer {
+            (library.sshConnections, library.remoteMappings, library.preferencesSection,
+             library.editingRemoteMaps, library.selectedRemoteMapID) = old
+        }
+        let connection = SSHConnection(name: "Test", source: .direct, host: "example.invalid", account: "test")
+        library.sshConnections = [connection]
+        library.remoteMappings = []
+        let browser = Browser()
+        let flow = RemoteSetup()
+        let first = RemoteSetupRequest(browser)
+        let second = RemoteSetupRequest(browser)
+        XCTAssertTrue(flow.begin(first, in: browser))
+        let endpoint = try connection.resolve(cancel: CancellationFlag())
+        XCTAssertTrue(flow.continueWith(connection, endpoint: endpoint, home: nil, requestID: first.id))
+        var saved = try XCTUnwrap(flow.mapping)
+        saved.trigger = .manual
+        let connected = expectation(description: "second request while opening")
+        flow.finish(saved, requestID: first.id) { _ in
+            XCTAssertTrue(flow.begin(second, in: browser))
+            connected.fulfill()
+        }
+        await fulfillment(of: [connected], timeout: 2)
+        XCTAssertEqual(library.remoteMappings, [saved])
+        XCTAssertEqual(flow.request?.id, second.id)
+        XCTAssertNil(browser.pane.remoteLocation)
+        XCTAssertTrue(second.current(in: browser))
+    }
+
+    func testDeepestRemoteRootIncludesDisabledAndTiedChoices() throws {
+        let id = UUID()
+        let outer = RemoteMapping(name: "A", connectionID: id, remoteRoot: try RemotePath("/"))
+        let inner = RemoteMapping(name: "B", connectionID: id, remoteRoot: try RemotePath("/sub"), enabled: false)
+        let path = try RemotePath("/sub/dir")
+        XCTAssertEqual(RemoteSetupRequest.nearest([outer, inner], to: path), [inner])
+        var copy = inner
+        copy.id = UUID()
+        copy.enabled = true
+        XCTAssertEqual(RemoteSetupRequest.nearest([outer, inner, copy], to: path), [inner, copy])
+        XCTAssertThrowsError(try RemoteAddress("sftp://user:secret@example.invalid/"))
+    }
+}

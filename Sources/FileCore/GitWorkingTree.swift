@@ -34,6 +34,30 @@ public struct GitWorkingTree: Sendable {
     public let branch: String?
     public let entries: [Entry]
 
+    public func filtered(path: String, conflictsOnly: Bool) -> [Entry] {
+        entries.filter {
+            (!conflictsOnly || $0.isConflict) && (path.isEmpty || $0.path.localizedCaseInsensitiveContains(path)
+                || $0.previousPath?.localizedCaseInsensitiveContains(path) == true)
+        }
+    }
+
+    public func destination(for entry: Entry) -> (url: URL, parent: Bool)? {
+        let parts = entry.path.split(separator: "/")
+        guard let name = parts.last, !entry.path.hasPrefix("/"),
+              !parts.contains("."), !parts.contains("..") else { return nil }
+        var parent = repository.standardizedFileURL
+        guard (try? FileIdentity(parent).directory) == true else { return nil }
+        // A directory from a previous status read may now be a link. A link
+        // is selectable itself, but it must not redirect a deleted child.
+        for component in parts.dropLast() {
+            let child = parent.appendingPathComponent(String(component), isDirectory: false)
+            guard (try? FileIdentity(child).directory) == true else { return (parent, true) }
+            parent = child
+        }
+        let item = parent.appendingPathComponent(String(name), isDirectory: false)
+        return (try? FileIdentity(item)) == nil ? (parent, true) : (item, false)
+    }
+
     public static func read(_ directory: FileReference, cancel: CancellationFlag) throws -> Self {
         let scope = try directory.resolve().resolvingSymlinksInPath()
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }

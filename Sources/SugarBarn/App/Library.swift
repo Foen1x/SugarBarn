@@ -275,7 +275,7 @@ final class Library {
     var editingRemoteMaps = false
     var selectedRemoteMapID: UUID?
     var selectedSSHConnectionID: UUID?
-    var newRemoteMapRequest = 0
+    let remoteSetup = RemoteSetup()
     var namedWorkspaces: [NamedWorkspace] = [] { didSet { save(namedWorkspaces, "namedWorkspaces") } }
     var volumeRevision = 0
     @ObservationIgnored private var volumeObservers: [NSObjectProtocol] = []

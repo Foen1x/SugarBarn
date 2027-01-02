@@ -88,6 +88,8 @@ final class Browser {
     var syncRequest: ComparisonRequest?
     var diskSurveyRequest: DiskSurveyRequest?
     var developerToolRequest: DeveloperToolRequest?
+    @ObservationIgnored weak var toolbarMeasure: NSView?
+    @ObservationIgnored var addressGeneration = 0
     var remotePairingRequest: RemotePairingRequest?
     var legacySCPRequest: RemoteMapping?
     var remoteActionPreview: RemoteAction?
@@ -196,6 +198,8 @@ final class Browser {
 
     func closeTab(_ target: BrowserTab) {
         guard let index = tabs.firstIndex(where: { $0.id == target.id }) else { return }
+        // Removed panes can still be retained by a pending AppKit update.
+        target.setVisible(false, now: .now)
         if tabs.count == 1 {
             let replacement = BrowserTab(defaultLocation, hidden: settings.hidden)
             tabs = [replacement]
@@ -212,6 +216,7 @@ final class Browser {
             if tab.onRight, let right = tab.right {
                 tab.left.navigate(right.currentHistoryLocation)
             }
+            tab.right?.setObserving(false)
             tab.split = false
             tab.onRight = false
             tab.right = nil
@@ -336,6 +341,7 @@ final class Browser {
     }
 
     func openAddress(_ input: String) async throws {
+        addressGeneration += 1
         try Task.checkCancellation()
         if !input.isEmpty, input.utf8.elementsEqual(editableAddress.utf8) { return }
         let address = input.hasPrefix("/") || input.hasPrefix("~/") || input.contains(":/")
@@ -443,6 +449,10 @@ final class Browser {
 
     func copyPaths(_ urls: [URL]) {
         copyText(urls.map(\.path).joined(separator: "\n"))
+    }
+
+    func copyNames(_ entries: [FileEntry]) {
+        copyText(entries.map(\.name).joined(separator: "\n"))
     }
 
     func copyText(_ text: String) {

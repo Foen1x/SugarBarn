@@ -73,7 +73,8 @@ struct FolderTreeTable: NSViewRepresentable {
 
         func apply(_ next: FolderTreeTable, theme: AppTheme, light: Bool) {
             let old = source
-            let focused = window?.firstResponder === self && old?.selectedPath == next.selectedPath
+            let switching = old?.pane !== next.pane
+            let focused = !switching && window?.firstResponder === self && old?.selectedPath == next.selectedPath
                 ? item(selectedRow)?.id : nil
             source = next
             if old?.workspaceStyle != next.workspaceStyle {
@@ -93,6 +94,9 @@ struct FolderTreeTable: NSViewRepresentable {
                 self.theme != theme || self.light != light || old?.workspaceStyle != next.workspaceStyle
             let reload = restyle || old?.tree !== next.tree || old?.revision != next.revision ||
                 old?.rows.count != next.rows.count || old?.rows.first?.kind != next.rows.first?.kind
+            // A restored branch can publish its rows after the reveal request.
+            let needsReveal = switching || old?.revealPath != next.revealPath ||
+                old?.selectedPath != next.selectedPath || (reload && selectedRow == -1)
             self.theme = theme
             self.light = light
             if reload {
@@ -104,7 +108,7 @@ struct FolderTreeTable: NSViewRepresentable {
                     reloadData()
                 }
             }
-            if reload || old?.selectedPath != next.selectedPath {
+            if reload || switching || old?.selectedPath != next.selectedPath {
                 let index = focused.flatMap { id in next.rows.firstIndex { $0.id == id } } ?? next.selectedPath.flatMap { path in
                     next.rows.firstIndex { $0.kind == .folder && $0.folder.url.path == path }
                 }
@@ -119,7 +123,7 @@ struct FolderTreeTable: NSViewRepresentable {
                     }
                 }
             }
-            if let path = next.revealPath, path != old?.revealPath || old?.selectedPath != next.selectedPath,
+            if needsReveal, let path = next.revealPath, path == next.selectedPath,
                let row = next.rows.firstIndex(where: { $0.kind == .folder && $0.folder.url.path == path }) {
                 scrollRowToVisible(row)
             }

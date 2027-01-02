@@ -34,7 +34,7 @@ final class DirectoryOutline {
     }
 
     @ObservationIgnored private var branches: [String: Branch] = [:]
-    @ObservationIgnored private var expanded: Set<String> = []
+    @ObservationIgnored private(set) var expanded: Set<String> = []
     @ObservationIgnored private var closed: [String] = []
     @ObservationIgnored private var showHidden = false
     @ObservationIgnored private var reader: Reader?
@@ -324,12 +324,15 @@ final class DirectoryOutline {
                 return (dates, order.sorted(entries, dates: dates))
             }.value
             guard !Task.isCancelled, let self, let branch, self.branches[path] === branch,
-                  self.expanded.contains(path), self.order == order else { return }
+                  self.expanded.contains(path) else { return }
+            // An invalidated branch may still be sorting when the tab changes
+            // order. Release the read slot before discarding the stale result.
             branch.read = nil
             if branch.schedule?.hasPending == true {
                 branch.schedule?.drain()
                 return
             }
+            guard self.order == order else { self.sortBranch(branch); return }
             branch.dates[order.criterion] = result.0
             branch.sortedBy = order
             if branch.listing?.entries != result.1 { branch.listing = Listing(entries: result.1) }

@@ -3,6 +3,7 @@ import FileCore
 import SwiftUI
 
 struct NavigationBar: View {
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.appTheme) private var theme
     let browser: Browser
     @State private var editingPath = false
@@ -66,6 +67,12 @@ struct NavigationBar: View {
                 guard !Task.isCancelled, request == submission else { return }
                 endAddressEdit()
                 browser.focusOrReport(.files)
+            } catch let suggestion as RemoteSuggestion {
+                guard !Task.isCancelled, request == submission, suggestion.request.current(in: browser) else { return }
+                // Presenting the prompt resigns the address field's key window
+                // and cancels its SwiftUI task. The request now owns navigation.
+                endAddressEdit()
+                offerRemoteSetup(suggestion)
             } catch is CancellationError {
                 if request == submission { submission = nil }
             } catch {
@@ -73,6 +80,29 @@ struct NavigationBar: View {
                 submission = nil
                 addressError = error.localizedDescription
             }
+        }
+    }
+
+    private func offerRemoteSetup(_ suggestion: RemoteSuggestion) {
+        let prompt = NSAlert()
+        prompt.messageText = suggestion.disabled.isEmpty ? "此地址没有远程映射" : "匹配的远程映射已停用"
+        prompt.addButton(withTitle: "取消")
+        if suggestion.disabled.isEmpty {
+            prompt.addButton(withTitle: "用此地址添加…")
+        } else {
+            for item in suggestion.disabled {
+                let endpoint = suggestion.request.matches[item.connectionID]?.label ?? ""
+                prompt.addButton(withTitle: "查看配置 · " + item.name + " · " + endpoint + " · " + item.remoteRoot.absolute)
+            }
+        }
+        let choice = prompt.runModal().rawValue - NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
+        guard choice >= 0, suggestion.request.current(in: browser) else { return }
+        let setup = browser.library.remoteSetup
+        if suggestion.disabled.isEmpty {
+            if setup.begin(suggestion.request, in: browser) { openSettings() }
+        } else if suggestion.disabled.indices.contains(choice) {
+            let mapping = suggestion.disabled[choice]
+            if browser.library.remoteMappings.contains(mapping), setup.manage(mapping: mapping.id) { openSettings() }
         }
     }
 
@@ -469,17 +499,27 @@ private struct AddressField: NSViewRepresentable {
     }
 }
 
+/// The editor samples the view once when presented. Resizing only changes
+/// the view's bounds and never publishes geometry into the browser.
+private struct ToolbarMeasure: NSViewRepresentable {
+    let browser: Browser
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        browser.toolbarMeasure = view
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
 struct CommandBar: View {
     let browser: Browser
 
     var body: some View {
-        let stored = browser.library.effectiveToolbar(workspaceID: browser.workspaceID)
-        let layout = ToolbarLayout(style: stored.style, items: stored.items.filter {
-            $0.kind != .command || ($0.key.map(ToolbarLayout.catalog.contains) ?? false)
-        })
+        let layout = browser.library.effectiveToolbar(workspaceID: browser.workspaceID)
         GeometryReader { geometry in
             ToolbarControls(browser: browser, layout: layout,
                             fitted: layout.fitted(to: geometry.size.width, split: browser.tab.split))
+                .background(ToolbarMeasure(browser: browser))
         }
         .frame(height: 46)
         .padding(.horizontal, 9)
@@ -490,7 +530,7 @@ private struct ToolbarControls: View {
     @Environment(\.workspaceStyle) private var workspaceStyle
     let browser: Browser
     let layout: ToolbarLayout
-    let fitted: (visible: [ToolbarItem], overflow: [ToolbarItem], compressed: Bool)
+    let fitted: ToolbarLayout.Fit
 
     var body: some View {
         let commands = browser.toolbarCommands(for: layout)
@@ -522,22 +562,15 @@ private struct ToolbarControls: View {
                 ToolbarMenuButton(title: "更多", icon: "ellipsis.circle", width: 44, help: "更多工具栏命令") {
                     let menu = NSMenu()
                     menu.autoenablesItems = false
-                    let hasText = fitted.overflow.contains { $0.key == "text" }
-                    for item in fitted.overflow {
-                        if let group = item.key.flatMap(ToolbarLayoutGroup.init(rawValue:)) {
-                            let heading = NSMenuItem(title: group.name, action: nil, keyEquivalent: "")
+                    for entry in fitted.menu {
+                        switch entry {
+                        case .heading(let title):
+                            let heading = NSMenuItem(title: title, action: nil, keyEquivalent: "")
                             heading.isEnabled = false
                             menu.addItem(heading)
-                            for key in group.keys {
-                                if let command = commands[key] { menu.addItem(ActionMenuItem(command)) }
-                            }
-                        } else if let key = item.key, let command = commands[key] {
-                            menu.addItem(ActionMenuItem(command))
-                            if key == "folder", !hasText, let text = commands["text"] {
-                                menu.addItem(ActionMenuItem(text))
-                            }
-                        } else if item.kind == .separator {
-                            menu.addItem(.separator())
+                        case .command(let key):
+                            if let command = commands[key] { menu.addItem(ActionMenuItem(command)) }
+                        case .separator: menu.addItem(.separator())
                         }
                     }
                     return menu

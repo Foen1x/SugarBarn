@@ -3,13 +3,44 @@ import XCTest
 @testable import FileCore
 
 final class DeveloperToolTests: XCTestCase {
+    func testFilterUsesBothNamesAndFindsExistingAncestorAfterRemoval() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let entries = try GitWorkingTree.parse(Data("R  renamed\0OLD\0UU merge\0 D gone/sub/file\0".utf8)).entries
+        let tree = GitWorkingTree(repository: root, scope: root, branch: nil, entries: entries)
+        XCTAssertEqual(tree.filtered(path: "old", conflictsOnly: false).first?.path, "renamed")
+        XCTAssertEqual(tree.filtered(path: "renamed", conflictsOnly: false).count, 1)
+        XCTAssertEqual(tree.filtered(path: "", conflictsOnly: true).map(\.path), ["merge"])
+        XCTAssertTrue(tree.filtered(path: "old", conflictsOnly: true).isEmpty)
+        XCTAssertEqual(tree.destination(for: entries[2])?.url.path, root.path)
+        XCTAssertTrue(tree.destination(for: entries[2])?.parent == true)
+    }
+
+    func testGitLocationStopsAtReplacedParentButCanSelectALinkItself() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outside = try fixture()
+        defer { try? FileManager.default.removeItem(at: outside) }
+        let parent = root.appendingPathComponent("gone")
+        try FileManager.default.createSymbolicLink(at: parent, withDestinationURL: outside)
+        try Data("unrelated".utf8).write(to: outside.appendingPathComponent("file"))
+        let entries = try GitWorkingTree.parse(Data(" D gone/file\0?? gone\0".utf8)).entries
+        let tree = GitWorkingTree(repository: root, scope: root, branch: nil, entries: entries)
+        XCTAssertEqual(tree.destination(for: entries[0])?.url.path, root.path)
+        XCTAssertEqual(tree.destination(for: entries[0])?.parent, true)
+        XCTAssertEqual(tree.destination(for: entries[1])?.url.path, parent.path)
+        XCTAssertEqual(tree.destination(for: entries[1])?.parent, false)
+    }
+
     func testRealGitRepositoryReportsScopedStagedUnstagedRenamedAndUntrackedPaths() throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let inside = try FileOperations.create(in: root, name: "中文目录", isDirectory: true)
         let oldPath = "中文目录/旧 名.md"
         let newPath = "中文目录/新\n名.md"
+        XCTAssertThrowsError(try GitWorkingTree.read(FileReference(root), cancel: CancellationFlag()))
         try git(["init", "--quiet", "--initial-branch=main"], root)
+        XCTAssertTrue(try GitWorkingTree.read(FileReference(root), cancel: CancellationFlag()).entries.isEmpty)
         for path in [oldPath, "中文目录/edited", "outside"] {
             try Data(("initial content for " + path + "\n").utf8).write(to: root.appendingPathComponent(path))
         }

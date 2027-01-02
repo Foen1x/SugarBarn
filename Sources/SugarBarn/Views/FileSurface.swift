@@ -391,6 +391,7 @@ class IconItem: NSCollectionViewItem, SurfaceHoverTarget {
         view.layer?.cornerRadius = styleMode == .fluent ? 4 : 6
         name.alignment = compact ? .left : .center
         name.font = .systemFont(ofSize: 12)
+        name.isSelectable = false
         name.maximumNumberOfLines = compact ? 1 : 2
         name.lineBreakMode = .byTruncatingTail
         icon.imageScaling = .scaleProportionallyUpOrDown
@@ -594,6 +595,7 @@ struct FileSurface: NSViewRepresentable {
         private var groupedGridPaths: [IndexPath] = []
         private var syncing = false
         private var firstDisplayedRevision = -1
+        private var bindingVersion = 0
         private let mode: FileSurfaceLayout
         private var editing: (entry: FileEntry, reference: FileReference)?
         private var canceledEdit = false
@@ -724,41 +726,58 @@ struct FileSurface: NSViewRepresentable {
 
         func detach() {
             hover.stop()
-            cancelRenameClick()
             if let offsetObserver { NotificationCenter.default.removeObserver(offsetObserver) }
-            typeTimeout?.cancel()
+            endBinding()
+            scroll = nil
+        }
+
+        private func endBinding() {
+            bindingVersion += 1
+            cancelRenameClick()
+            endType(focus: false)
             cancelCloudQueries()
             FolderSizeCache.shared.removeObserver(self)
             metadataCancellation.cancel()
             cancelThumbnails()
             deferredSurface = nil
             if rightClick?.references != nil { source.browser.cancelStackDrag() }
-            scroll = nil
+            rightClick = nil
+            if remoteDropTarget != nil { clearDrag() }
+        }
+
+        private func hideUntilReady() {
+            waitingForListing = true
+            hover.clear()
+            // Otherwise AppKit walks the key view loop as it hides the
+            // current first responder. Restore focus only if it is still ours.
+            if let window = scroll?.window, let view = responder, window.firstResponder === view {
+                restoreFileFocus = window.makeFirstResponder(nil)
+            }
+            scroll?.isHidden = true
+            endBinding()
         }
 
         func apply(_ next: FileSurface) {
+            // SwiftUI can still submit the outgoing view after its tab was deactivated.
+            guard next.pane.observing else { return }
+            let switching = source.pane !== next.pane
             if editing != nil || gridUpdating {
+                // Do not leave the outgoing tab interactive while AppKit finishes its batch.
+                if switching && gridUpdating && !waitingForListing { hideUntilReady() }
                 deferredSurface = next
+                if switching, editing != nil {
+                    // End the old editor before its cell is reused. Its delegate
+                    // commits to the original pane and applies the deferred view.
+                    scroll?.window?.makeFirstResponder(nil)
+                }
                 return
             }
             // A navigation can publish an empty model while the directory is in
             // flight. Keep the old cells inaccessible and reuse them on arrival.
-            if next.awaitingRows, next.entries.isEmpty, requestedOffset != next.scrollRequest {
+            if next.awaitingRows, next.entries.isEmpty, switching || requestedOffset != next.scrollRequest {
                 deferredSurface = nil
                 guard !waitingForListing else { return }
-                waitingForListing = true
-                hover.clear()
-                // Otherwise AppKit walks the key view loop as it hides the
-                // current first responder. Restore focus only if it is still ours.
-                if let window = scroll?.window, let view = responder, window.firstResponder === view {
-                    restoreFileFocus = window.makeFirstResponder(nil)
-                }
-                scroll?.isHidden = true
-                cancelRenameClick()
-                endType(focus: false)
-                cancelCloudQueries()
-                cancelThumbnails()
-                FolderSizeCache.shared.removeObserver(self)
+                hideUntilReady()
                 DirectoryMetrics.event("Await Directory Rows")
                 return
             }
@@ -769,10 +788,15 @@ struct FileSurface: NSViewRepresentable {
             }
             let surfaceStage = DirectoryMetrics.begin("Apply Surface", count: next.entries.count)
             defer { DirectoryMetrics.end("Apply Surface", surfaceStage) }
+            if switching && !resuming { endBinding() }
+            let rebinding = switching || resuming
+            if rebinding { firstDisplayedRevision = -1 }
             deferredSurface = nil
             let initial = requestedFocus == -1
             let sizeChanged = source.listLayout == .thumbnails && source.thumbnailScale != next.thumbnailScale
-            let dataChanged = initial || source.rowsRevision != next.rowsRevision
+            // Returning from an unfinished navigation can restore the same revision.
+            // The hidden surface still needs to restart its cancelled cell work.
+            let dataChanged = initial || rebinding || source.rowsRevision != next.rowsRevision
             let groupsChanged = dataChanged || source.grouping != next.grouping
             let appearanceChanged = source.extensions != next.extensions || source.search != next.search
                 || source.theme != next.theme
@@ -784,14 +808,14 @@ struct FileSurface: NSViewRepresentable {
             let refreshMetadata = source.visibleColumns.intersection(FileDetailMetadata.columns) != metadataColumns
             let columnsChanged = source.visibleColumns != next.visibleColumns || source.checkboxes != next.checkboxes
             let old = source
-            let keepAnchor = dataChanged && !initial && old.scrollRequest == next.scrollRequest
+            let keepAnchor = dataChanged && !initial && !rebinding && old.scrollRequest == next.scrollRequest
                 && old.revealSelection == next.revealSelection && old.renameRequest == next.renameRequest
             let anchor = keepAnchor ? captureAnchor(in: next) : nil
             source = next
             syncing = true
             defer { syncing = false }
             if !next.folderSizesEnabled { FolderSizeCache.shared.removeObserver(self) }
-            if refreshMetadata {
+            if metadataCancellation.isCancelled || refreshMetadata {
                 metadataCancellation.cancel()
                 metadataCancellation = CancellationFlag()
                 metadataRequests.removeAll()
@@ -822,22 +846,28 @@ struct FileSurface: NSViewRepresentable {
             }
             if changed, editing == nil {
                 if let table {
-                    if initial || appearanceChanged || columnsChanged || refreshSizes || refreshMetadata ||
-                        !(applyTreeUpdate(to: table, from: old, to: next) ||
-                          applyTableDifference(table, from: old, to: next) ||
-                          replaceTableDirectory(table, from: old, to: next)) {
+                    let updated: Bool
+                    if initial || appearanceChanged || columnsChanged || refreshSizes || refreshMetadata {
+                        updated = false
+                    } else if rebinding || old.scrollRequest != next.scrollRequest {
+                        updated = replaceTableDirectory(table, from: old, to: next)
+                    } else {
+                        updated = applyTreeUpdate(to: table, from: old, to: next) ||
+                            applyTableDifference(table, from: old, to: next)
+                    }
+                    if !updated {
                         DirectoryMetrics.event("Table Reload", count: rows.count)
                         table.reloadData()
                     }
                 }
-                if let grid, initial || appearanceChanged || sizeChanged || !applyGridDifference(grid, from: old, to: next) {
+                if let grid, initial || rebinding || appearanceChanged || sizeChanged || !applyGridDifference(grid, from: old, to: next) {
                     cancelThumbnails()
                     DirectoryMetrics.event("Grid Reload", count: rows.count)
                     grid.reloadData()
                 }
             }
             if (refreshSizes || refreshMetadata) && !changed, editing == nil { table?.reloadData() }
-            if old.attributeRevisions != next.attributeRevisions, !metadataColumns.isEmpty, editing == nil, let table {
+            if !rebinding, old.attributeRevisions != next.attributeRevisions, !metadataColumns.isEmpty, editing == nil, let table {
                 let range = table.rows(in: table.visibleRect)
                 if range.location != NSNotFound {
                     let changed = IndexSet((range.location..<NSMaxRange(range)).filter { index in
@@ -849,7 +879,7 @@ struct FileSurface: NSViewRepresentable {
                     if !changed.isEmpty { table.reloadData(forRowIndexes: changed, columnIndexes: columns) }
                 }
             }
-            if old.contentRevisions != next.contentRevisions || old.attributeRevisions != next.attributeRevisions {
+            if !rebinding, old.contentRevisions != next.contentRevisions || old.attributeRevisions != next.attributeRevisions {
                 updateVisibleFileVersions(from: old)
             }
             if old.fileIconTheme != next.fileIconTheme || old.fileIconThemeRevision != next.fileIconThemeRevision ||
@@ -890,17 +920,18 @@ struct FileSurface: NSViewRepresentable {
                     [NSSortDescriptor(key: $0.rawValue, ascending: next.ascending)]
                 } ?? []
             }
-            if initial {
+            if initial || switching {
                 requestedRename = next.renameRequest
                 requestedReveal = next.revealSelection
             }
-            if requestedOffset != next.scrollRequest {
+            if rebinding || requestedOffset != next.scrollRequest {
                 requestedOffset = next.scrollRequest
                 let offset = next.pane.offsets[mode]
                 if let scroll {
-                    let selectedRow = initial ? indexes.first : nil
-                    DispatchQueue.main.async { [weak self, weak scroll] in
+                    let selectedRow = initial || (switching && offset == nil) ? indexes.first : nil
+                    DispatchQueue.main.async { [weak self, weak scroll, bindingVersion] in
                         guard let self, !self.waitingForListing, let scroll, self.scroll === scroll,
+                              self.bindingVersion == bindingVersion, next.pane.observing,
                               self.requestedOffset == next.scrollRequest else { return }
                         scroll.layoutSubtreeIfNeeded()
                         let clip = scroll.contentView
@@ -914,7 +945,7 @@ struct FileSurface: NSViewRepresentable {
                     }
                 }
             }
-            if requestedFocus != next.focusRequest || restoreFileFocus {
+            if switching || requestedFocus != next.focusRequest || restoreFileFocus {
                 requestedFocus = next.focusRequest
                 restoreFileFocus = false
                 if next.browser.pane.id == next.pane.id, next.browser.focusTarget == .files {
@@ -927,7 +958,10 @@ struct FileSurface: NSViewRepresentable {
             }
             if requestedRename != next.renameRequest {
                 requestedRename = next.renameRequest
-                DispatchQueue.main.async { [weak self] in self?.beginRename() }
+                DispatchQueue.main.async { [weak self, bindingVersion] in
+                    guard let self, self.bindingVersion == bindingVersion else { return }
+                    self.beginRename()
+                }
             }
         }
 
@@ -1027,6 +1061,10 @@ struct FileSurface: NSViewRepresentable {
                         guard let self else { return }
                         self.gridUpdating = false
                         guard let grid, self.scroll != nil else { return }
+                        if self.waitingForListing, let deferred = self.deferredSurface {
+                            self.apply(deferred)
+                            return
+                        }
                         self.syncing = true
                         if completed {
                             if !updated.isEmpty { grid.reloadItems(at: updated) }
@@ -1051,7 +1089,7 @@ struct FileSurface: NSViewRepresentable {
         // A cached directory replaces the entire data set. Reuse the visible
         // fixed-height rows instead of tearing down every column and its constraints.
         private func replaceTableDirectory(_ table: NSTableView, from old: FileSurface, to next: FileSurface) -> Bool {
-            guard old.scrollRequest != next.scrollRequest, old.treeRows == nil, next.treeRows == nil,
+            guard old.treeRows == nil, next.treeRows == nil,
                   old.grouping == .none, next.grouping == .none, !old.entries.isEmpty, !next.entries.isEmpty,
                   table.numberOfRows == old.entries.count else { return false }
             if old.entries.count != next.entries.count { table.noteNumberOfRowsChanged() }
@@ -1245,8 +1283,8 @@ struct FileSurface: NSViewRepresentable {
         }
 
         private func requestFocus(afterLoading: Bool = false) {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !self.waitingForListing, let view = self.responder,
+            DispatchQueue.main.async { [weak self, bindingVersion] in
+                guard let self, self.bindingVersion == bindingVersion, !self.waitingForListing, let view = self.responder,
                       self.source.browser.pane.id == self.source.pane.id,
                       self.source.browser.focusTarget == .files else { return }
                 if afterLoading, view.window?.firstResponder is NSText { return }
@@ -1542,7 +1580,7 @@ struct FileSurface: NSViewRepresentable {
         }
 
         private func beginRename() {
-            guard !waitingForListing, !gridUpdating, editing == nil, let reference = source.pane.renameItem,
+            guard source.pane.observing, !waitingForListing, !gridUpdating, editing == nil, let reference = source.pane.renameItem,
                   let row = rowByID[reference.location.id] else { return }
             source.pane.renameItem = nil
             let entry = rows[row]

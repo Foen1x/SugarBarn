@@ -156,17 +156,11 @@ struct RemoteDirectoryView: View {
     }
 
     private func edit() {
-        browser.library.preferencesSection = .remote
-        browser.library.editingRemoteMaps = true
-        browser.library.selectedRemoteMapID = location.mappingID
-        openSettings()
+        if browser.library.remoteSetup.manage(mapping: location.mappingID) { openSettings() }
     }
 
     private func editConnection() {
-        browser.library.preferencesSection = .remote
-        browser.library.editingRemoteMaps = false
-        browser.library.selectedSSHConnectionID = mapping?.connectionID
-        openSettings()
+        if let mapping, browser.library.remoteSetup.manage(connection: mapping.connectionID) { openSettings() }
     }
 
     private struct Reload: Hashable {
@@ -191,13 +185,18 @@ struct RemotePairingSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             switch request.choice {
-            case .address(let mappings, let path, let paneID, let navigation):
+            case .address(let mappings, let source):
                 Text("选择远程映射").font(.title2)
-                Text(path.absolute).font(.caption).textSelection(.enabled)
-                ForEach(mappings) { mapping in
-                    Button(mapping.name) {
-                        dismiss()
-                        browser.openRemoteAddress(path, mapping: mapping, paneID: paneID, navigation: navigation)
+                if let path = source.address?.path {
+                    Text(path.absolute).font(.caption).textSelection(.enabled)
+                    ForEach(mappings) { mapping in
+                        let endpoint = source.matches[mapping.connectionID]?.label ?? ""
+                        Button(mapping.name + " · " + endpoint + " · " + mapping.remoteRoot.absolute) {
+                            dismiss()
+                            if source.canOpen(mapping, in: browser) {
+                                browser.openRemoteAddress(path, mapping: mapping, paneID: source.pane, navigation: source.navigation)
+                            }
+                        }
                     }
                 }
             case .mappings(let mappings, let local, let tabID, let sourcePaneID):

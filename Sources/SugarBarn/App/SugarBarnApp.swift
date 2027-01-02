@@ -317,12 +317,17 @@ struct PreferencesView: View {
     @State private var editingToolbar = false
 
     var body: some View {
-        TabView(selection: $library.preferencesSection) {
+        TabView(selection: Binding(get: { library.preferencesSection }, set: { next in
+            guard next != library.preferencesSection else { return }
+            if library.preferencesSection != .remote || library.remoteSetup.leave() {
+                library.preferencesSection = next
+            }
+        })) {
             general.tabItem { Label("通用", systemImage: "gearshape") }.tag(PreferencesSection.general)
             DisplayPreferences().tabItem { Label("外观", systemImage: "display") }.tag(PreferencesSection.display)
             ShortcutPreferences().tabItem { Label("快捷键", systemImage: "keyboard") }.tag(PreferencesSection.shortcuts)
             VStack(spacing: 0) {
-                RemotePreferences().id(library.importedRemoteRevision)
+                RemotePreferences().id(library.remoteSetup.revision).id(library.importedRemoteRevision)
             }
             .tabItem { Label("远程位置", systemImage: "network") }.tag(PreferencesSection.remote)
 
@@ -331,6 +336,9 @@ struct PreferencesView: View {
             }
             .tabItem { Label("代理", systemImage: "globe") }.tag(PreferencesSection.proxy)
         }.frame(width: 740, height: 620)
+        .background(EditorCloseGuard {
+            library.preferencesSection != .remote || library.remoteSetup.leave()
+        })
     }
 
     private var general: some View {
@@ -468,7 +476,7 @@ struct PreferencesView: View {
             ConfigurationBackupPreferences(library: library)
         }
         .sheet(isPresented: $editingToolbar) { ToolbarEditor(browser: nil) }
-        .sheet(isPresented: $editingMenu) { MenuEditor(workspaceID: nil, request: nil) }
+        .sheet(isPresented: $editingMenu) { MenuEditor(workspaceID: FileBrowserRequests.shared.visibleBrowser?.workspaceID, request: nil) }
         .formStyle(.grouped)
         .scrollContentBackground(theme == .standard ? .automatic : .hidden)
         .background(theme.windowColor)

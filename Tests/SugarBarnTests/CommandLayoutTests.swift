@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-import FileCore
+@testable import FileCore
 @testable import SugarBarn
 
 final class CommandLayoutTests: XCTestCase {
@@ -132,7 +132,7 @@ final class CommandLayoutTests: XCTestCase {
         let originalLayouts = browser.library.menuLayouts
         defer { browser.library.menuLayouts = originalLayouts }
 
-        let expected = ["open", "preview", "path", "collect", "rename", "copy", "cut",
+        let expected = ["open", "preview", "copyName", "path", "collect", "rename", "copy", "cut",
                         "copyAcross", "moveAcross", "share", "trash"]
         for (object, entries) in [(MenuObject.file, [first]), (.selection, [first, second])] {
             browser.library.menuLayouts[object] = nil
@@ -142,13 +142,13 @@ final class CommandLayoutTests: XCTestCase {
         }
 
         browser.library.menuLayouts[.directory] = nil
-        let directoryOrder = ["open", "newTab", "otherPane", "path", "collect", "rename", "copy", "cut",
+        let directoryOrder = ["open", "newTab", "otherPane", "copyName", "path", "collect", "rename", "copy", "cut",
                               "copyAcross", "moveAcross", "share", "trash"]
         let directoryMenu = browser.contextMenu(pane: browser.pane, entries: [folder])
         XCTAssertEqual(directoryMenu.items.compactMap { ($0 as? ActionMenuItem)?.commandKey }, directoryOrder)
         XCTAssertEqual(MenuObject.directory.defaults.filter { $0.section == .primary }.map(\.id), directoryOrder)
 
-        let oldLayout = [MenuPlacement(id: "copy", section: .hidden), MenuPlacement(id: "cut", section: .more),
+        let oldLayout = [MenuPlacement(id: "copyName", section: .hidden), MenuPlacement(id: "copy", section: .hidden), MenuPlacement(id: "cut", section: .more),
                          MenuPlacement(id: "share", section: .more), MenuPlacement(id: "path", section: .more),
                          MenuPlacement(id: "copyAcross", section: .more), MenuPlacement(id: "moveAcross", section: .hidden),
                          MenuPlacement(id: "extract", section: .more),
@@ -156,7 +156,7 @@ final class CommandLayoutTests: XCTestCase {
                          MenuPlacement(id: "pin", section: .primary), MenuPlacement(id: "terminal", section: .primary)]
         for object in [MenuObject.file, .directory, .selection, .searchResult] {
             browser.library.menuLayouts[object] = oldLayout
-            for key in ["copy", "cut", "copyAcross", "moveAcross", "share"] {
+            for key in ["copyName", "copy", "cut", "copyAcross", "moveAcross", "share"] {
                 XCTAssertEqual(object.defaults.first { $0.id == key }?.section, .primary)
             }
         }
@@ -164,6 +164,7 @@ final class CommandLayoutTests: XCTestCase {
         for entries in [[first], [folder], [first, second], [archive], [first, archive]] {
             let menu = browser.contextMenu(pane: browser.pane, entries: entries)
             let actions = menu.items.compactMap { $0 as? ActionMenuItem }
+            XCTAssertEqual(actions.filter { $0.commandKey == "copyName" }.count, 1)
             let copy = try XCTUnwrap(actions.first { $0.commandKey == "copy" })
             let cut = try XCTUnwrap(actions.first { $0.commandKey == "cut" })
             XCTAssertTrue(copy.title.hasPrefix("复制 \(entries.count) 项"))
@@ -322,5 +323,172 @@ final class CommandLayoutTests: XCTestCase {
         XCTAssertFalse(pane.hasSearch)
         XCTAssertEqual(Set(pane.rows.map(\.name)), ["existing.txt", "match.txt", "other.txt"])
         XCTAssertEqual(Set(pane.selected.map(\.name)), ["existing.txt", "match.txt"])
+    }
+}
+
+extension CommandLayoutTests {
+    func testQuickAccessPreviewDoesNotPersistTemporaryRestoreActions() {
+        let transient = "showQuickAccess.recentFiles"
+        let old = MenuPlacement(id: "showQuickAccess.previous", section: .more)
+        let scene = PreviewMenu(primary: ["open", "addQuickAccess", transient].map {
+            MenuPreviewItem(key: $0, count: 1, readOnly: false, split: false, remote: false)
+        })
+        let stored = MenuObject.location.placements(stored: [old], scene: scene)
+        XCTAssertTrue(stored.contains(old))
+        XCTAssertFalse(stored.contains { $0.id == transient || $0.id == "addQuickAccess" })
+        let preview = scene.arranged(for: .location, configuration: stored, key: { $0.key }, destructive: { $0.destructive })
+        XCTAssertEqual(preview.primary.compactMap(\.key), ["open", "addQuickAccess", transient])
+    }
+
+    @MainActor
+    func testUnsupportedToolbarCommandIsNotConstructed() {
+        let layout = ToolbarLayout(items: [.init("diskSurvey"), .init("folder")])
+        XCTAssertFalse(ToolbarLayout.catalog.contains("diskSurvey"))
+        XCTAssertEqual(layout.commandIDs, ["folder", "text"])
+        let browser = Browser()
+        XCTAssertNil(browser.toolbarCommands(for: layout)["diskSurvey"])
+    }
+
+    func testFitBoundariesAndExpandedMenu() throws {
+        for style in ToolbarLayout.Style.allCases {
+            var layout = ToolbarLayout.productDefault
+            layout.style = style
+            layout.items.insert(contentsOf: [.init(kind: .separator), .init(kind: .separator), .init(kind: .flexibleSpace)], at: 1)
+            layout.items.append(.init("future"))
+            for split in [false, true] {
+                let keys = layout.items.compactMap(\.key).filter {
+                    $0 != "future" && (split || !["copyAcross", "moveAcross", "compare", "directorySync"].contains($0))
+                }
+                var previous = 0
+                var boundaries = Set([590, 900, 1150])
+                for width in 120...3200 {
+                    let fit = layout.fitted(to: CGFloat(width), split: split)
+                    let visible = fit.visible.compactMap(\.key).count
+                    if visible != previous {
+                        boundaries.formUnion([width - 1, width, width + 1])
+                        XCTAssertGreaterThan(visible, previous)
+                    }
+                    previous = visible
+                }
+                for width in boundaries {
+                    let fit = layout.fitted(to: CGFloat(width), split: split)
+                    XCTAssertEqual((fit.visible + fit.overflow).compactMap(\.key), keys)
+                    let cost = fit.visible.reduce(CGFloat(55)) { $0 + layout.width(of: $1, compressed: fit.compressed) + 4 }
+                    XCTAssertLessThanOrEqual(cost + (fit.overflow.isEmpty ? 0 : 67), CGFloat(width) + (width < 122 ? 4 : 0))
+                    for item in layout.items {
+                        if fit.visible.contains(item) { XCTAssertEqual(fit.destination(item), .visible) }
+                        if item.key == "future" { XCTAssertEqual(fit.destination(item), .unsupported) }
+                        if item.transfer && !split { XCTAssertEqual(fit.destination(item), .splitOnly) }
+                    }
+                    let expanded = fit.menu.compactMap { entry -> String? in
+                        if case .command(let key) = entry { return key }
+                        return nil
+                    }
+                    let expected = fit.overflow.compactMap(\.key).flatMap { key in
+                        ToolbarLayoutGroup(rawValue: key)?.keys ?? (key == "folder" ? ["folder", "text"] : [key])
+                    }
+                    XCTAssertEqual(expanded, expected)
+                }
+            }
+        }
+        let one = ToolbarLayout(items: [.init("listLayout")])
+        XCTAssertEqual(one.fitted(to: one.minimumWidthForLayoutGroups, split: false).visible, one.items)
+        XCTAssertEqual(ToolbarLayout(items: []).minimumWidthForLayoutGroups, 0)
+    }
+
+    @MainActor
+    func testSceneSnapshotsAgreeWithLocalAndRemoteMenus() throws {
+        let root = try FileOperations.create(in: FileManager.default.temporaryDirectory, name: UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = try ["1.txt","2.txt","3.txt"].map { try FileEntry(FileOperations.create(in: root, name: $0, isDirectory: false)) }
+        let folder = try FileEntry(FileOperations.create(in: root, name: "folder", isDirectory: true))
+        let browser = Browser()
+        browser.openTab(LocationReference(root))
+        let pane = browser.pane
+        @MainActor func compare(_ object: MenuObject, _ defaults: MenuParts) {
+            let scene = MenuScenario(object: object, readOnly: true).parts
+            XCTAssertEqual(scene.primary.compactMap(\.key), defaults.primary.compactMap(\.key), object.rawValue)
+            XCTAssertEqual(scene.more.compactMap(\.key), defaults.more.compactMap(\.key), object.rawValue)
+            XCTAssertEqual(scene.last.compactMap(\.key), defaults.last.compactMap(\.key), object.rawValue)
+            let changes: [MenuPlacement] = [.init(id: "missing", section: .primary), .init(id: "copyName", section: .hidden),
+                                            .init(id: "open", section: .hidden), .init(id: "open", section: .more),
+                                            .init(id: "trash", section: .primary), .init(id: "info", section: .primary)]
+            let snapshot = defaults.map(MenuPreviewItem.init)
+            for layout in [nil, [], changes] as [[MenuPlacement]?] {
+                let preview = snapshot.arranged(for: object, configuration: layout, key: { $0.key }, destructive: { $0.destructive })
+                let real = defaults.arranged(for: object, configuration: layout, key: { $0.key }, destructive: { $0.destructive })
+                XCTAssertEqual(real.all.map(\.key), preview.all.map(\.key))
+                XCTAssertEqual(real.all.map(\.reason), preview.all.map(\.reason))
+                XCTAssertEqual(real.last.map(\.key), preview.last.map(\.key))
+                XCTAssertEqual(real.more.map(\.key), preview.more.map(\.key))
+                XCTAssertEqual(real.primary.map { ContextCommandGroup(key: $0.key) }, preview.primary.map { ContextCommandGroup(key: $0.key) })
+            }
+        }
+        for entries in [[files[0]], [folder], files, []] {
+            let (object, parts) = browser.contextCommands(pane: pane, entries: entries)
+            compare(object, parts)
+        }
+        compare(.column, browser.columnMenu(pane))
+        pane.applySearch("1", scope: .recursive)
+        let (search, searchParts) = browser.contextCommands(pane: pane, entries: [files[0]])
+        XCTAssertEqual(search, .searchResult)
+        compare(search, searchParts)
+        let location = RemoteLocation(mappingID: UUID(), path: try RemotePath("/"))
+        for mode in [UInt32(S_IFDIR), UInt32(S_IFREG)] {
+            let path = try RemotePath("/item")
+            pane.remoteRows = [.init(path: path, attributes: .init(size: nil, permissions: mode, modified: nil))]
+            let (object, parts) = browser.remoteContextCommands(pane: pane, location: location, selection: [path])
+            compare(object, parts)
+            let readOnly = MenuScenario(object: object, readOnly: true).parts
+            XCTAssertEqual(readOnly.more.first { $0.key == "rename" }?.reason, "远程映射为只读")
+            XCTAssertTrue(object.optionalTools.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testDeveloperToolsOptInAndUseClickedTarget() async throws {
+        let root = try FileOperations.create(in: FileManager.default.temporaryDirectory, name: UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = try FileEntry(FileOperations.create(in: root, name: "a", isDirectory: false))
+        let b = try FileEntry(FileOperations.create(in: root, name: "b", isDirectory: false))
+        let folder = try FileEntry(FileOperations.create(in: root, name: "folder", isDirectory: true))
+        let browser = Browser()
+        browser.workspaceID = nil
+        let old = browser.library.menuLayouts
+        defer { browser.library.menuLayouts = old }
+        browser.library.menuLayouts = [:]
+        browser.openTab(LocationReference(root))
+        let pane = browser.pane
+        for _ in 0..<100 where pane.rows.count != 3 { try await Task.sleep(for: .milliseconds(10)) }
+        pane.selection = [a.id]
+        let (object, defaults) = browser.contextCommands(pane: pane, entries: [b])
+        XCTAssertFalse(browser.menuParts(object, defaults: defaults).all.contains { $0.key == "checksum" })
+        XCTAssertFalse(ToolbarLayout.productDefault.commandIDs.contains("checksum"))
+        let config = object.optionalTools.map { MenuPlacement(id: $0, section: .more) }
+        browser.library.menuLayouts[object] = config
+        let menu = browser.menuParts(object, defaults: defaults)
+        try XCTUnwrap(menu.more.first { $0.key == "checksum" }).perform()
+        guard case .checksum(let refs) = browser.developerToolRequest?.tool else { return XCTFail() }
+        XCTAssertEqual(refs.first?.location.url.path, b.url.path)
+        try XCTUnwrap(menu.more.first { $0.key == "externalDiff" }).perform()
+        guard case .diff(let inputs) = browser.developerToolRequest?.tool else { return XCTFail() }
+        XCTAssertEqual(inputs.first?.file.location.url.path, b.url.path)
+        let bar = browser.toolbarCommands(for: .init(items: [.init("checksum")]))
+        try XCTUnwrap(bar["checksum"]).perform()
+        guard case .checksum(let current) = browser.developerToolRequest?.tool else { return XCTFail() }
+        XCTAssertEqual(current.first?.location.url.path, a.url.path)
+        browser.library.menuLayouts[.selection] = config
+        let mixed = browser.contextCommands(pane: pane, entries: [a, folder]).1
+        XCTAssertNotNil(browser.menuParts(.selection, defaults: mixed).more.first { $0.key == "checksum" }?.reason)
+        browser.library.menuLayouts[.background] = config
+        let blank = browser.contextCommands(pane: pane, entries: []).1
+        try XCTUnwrap(browser.menuParts(.background, defaults: blank).more.first { $0.key == "gitStatus" }).perform()
+        guard case .git(let git) = browser.developerToolRequest?.tool else { return XCTFail() }
+        XCTAssertEqual(git.location.url.path, root.path)
+        browser.library.menuLayouts[.directory] = config
+        let tree = browser.directoryNodeCommands(folder.url, in: pane)
+        try XCTUnwrap(browser.menuParts(.directory, defaults: tree).more.first { $0.key == "gitStatus" }).perform()
+        guard case .git(let target) = browser.developerToolRequest?.tool else { return XCTFail() }
+        XCTAssertEqual(target.location.url.path, folder.url.path)
     }
 }

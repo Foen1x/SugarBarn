@@ -22,11 +22,19 @@ final class RemoteAuthenticationTests: XCTestCase {
                                                      reviewNewKey: true, helper: helper, cancel: flag)
         XCTAssertFalse(unknown.probe.login.available)
         let fingerprint = try XCTUnwrap(unknown.challenge)
+        let declined = try RemoteAuthentication.probe(connection, endpoint: endpoint, root: root, password: password,
+                                                     reviewNewKey: true, helper: helper, cancel: flag)
+        XCTAssertFalse(declined.probe.sftp.available)
+        XCTAssertNotNil(declined.challenge)
         let approved = try RemoteAuthentication.probe(connection, endpoint: endpoint, root: root, password: password,
                                                       approval: fingerprint, helper: helper, cancel: flag)
         XCTAssertTrue(approved.probe.login.available, approved.probe.login.detail)
         XCTAssertTrue(approved.probe.sftp.available, approved.probe.sftp.detail)
         XCTAssertTrue(approved.probe.root.available, approved.probe.root.detail)
+        let failed = try RemoteAuthentication.probe(connection, endpoint: endpoint, root: root, password: "invalid-fixture",
+                                                    helper: helper, cancel: flag)
+        XCTAssertFalse(failed.probe.sftp.available)
+        XCTAssertNil(failed.challenge)
         XCTAssertTrue(FileManager.default.fileExists(atPath: try RemoteAuthentication.trustFile(for: connection.id, endpoint: endpoint).path))
     }
 }

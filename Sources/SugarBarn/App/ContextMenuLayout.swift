@@ -9,14 +9,14 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
 
     var catalog: [String] {
         switch self {
-        case .file: ["open", "preview", "path", "collect", "rename", "extract", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
+        case .file: ["open", "preview", "copyName", "path", "collect", "rename", "extract", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
                      "openWith", "defaultOpenWith", "compress", "info", "finderInfo", "reveal", "inspector", "favorite"]
-        case .directory: ["open", "newTab", "otherPane", "path", "collect", "rename", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
+        case .directory: ["open", "newTab", "otherPane", "copyName", "path", "collect", "rename", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
                           "paste", "compress", "info", "finderInfo", "reveal", "terminal", "systemTerminal", "pin"]
-        case .selection: ["open", "preview", "path", "collect", "rename", "copy", "cut", "copyAcross", "moveAcross", "share", "trash", "compress", "finderInfo"]
-        case .background: ["folder", "paste", "terminal", "refresh", "text", "hidden", "sort.name", "sort.type", "sort.size",
+        case .selection: ["open", "preview", "copyName", "path", "collect", "rename", "copy", "cut", "copyAcross", "moveAcross", "share", "trash", "compress", "finderInfo"]
+        case .background: ["folder", "paste", "refresh", "text", "terminal", "hidden", "sort.name", "sort.type", "sort.size",
                            "sort.modified", "sort.location", "group.none", "group.type"]
-        case .searchResult: ["open", "locate", "path", "collect", "rename", "extract", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
+        case .searchResult: ["open", "locate", "copyName", "path", "collect", "rename", "extract", "copy", "cut", "copyAcross", "moveAcross", "share", "trash",
                              "paste", "openWith", "defaultOpenWith", "compress", "info", "finderInfo", "reveal", "newTab", "otherPane",
                              "terminal", "systemTerminal", "pin", "inspector", "favorite", "preview"]
         case .location: ["open", "newTab", "otherPane", "rename", "terminal", "pin", "paste", "path", "compress", "info", "finderInfo", "systemTerminal", "up",
@@ -33,10 +33,22 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    var optionalTools: [String] {
+        switch self {
+        case .file, .searchResult, .selection: ["gitStatus", "externalDiff", "checksum"]
+        case .directory, .background: ["gitStatus", "externalDiff"]
+        default: []
+        }
+    }
+
+    var editableKeys: [String] { catalog + optionalTools }
+
     var primaryCount: Int {
         switch self {
-        case .file, .directory, .selection, .location: 5
-        case .background, .searchResult: 4
+        case .file, .directory, .selection: 6
+        case .location: 5
+        case .background: 3
+        case .searchResult: 5
         case .column: 7
         case .remoteFile: 4
         case .remoteFolder: 6
@@ -54,6 +66,7 @@ enum MenuObject: String, Codable, CaseIterable, Identifiable {
     func fixedSection(for key: String) -> MenuSection? {
         if key == "pin" { return .more }
         if key == "terminal" && self != .remoteFolder { return .more }
+        if key == "copyName" && [.file, .directory, .selection, .searchResult].contains(self) { return .primary }
         if (self == .directory || self == .searchResult) && (key == "path" || key == "collect") { return .primary }
         if key == "rename" && (self == .directory || self == .searchResult || self == .location) { return .primary }
         return primaryFileActionIcon(key) == nil ? nil : .primary
@@ -120,13 +133,48 @@ struct MenuPlacement: Codable, Identifiable, Equatable {
     var section: MenuSection
 }
 
-@MainActor
-struct MenuParts {
-    var primary: [FileCommand]
-    var more: [FileCommand] = []
-    var last: [FileCommand] = []
-    var all: [FileCommand] { primary + more + last }
+struct MenuSections<Item> {
+    var primary: [Item]
+    var more: [Item] = []
+    var last: [Item] = []
+    var optional: [Item] = []
+    var makeOptional: (([String]) -> [Item])?
+    var all: [Item] { primary + more + last }
+
+    func map<Output>(_ transform: (Item) -> Output) -> MenuSections<Output> {
+        .init(primary: primary.map(transform), more: more.map(transform), last: last.map(transform), optional: optional.map(transform))
+    }
+
+    func arranged(for object: MenuObject, configuration: [MenuPlacement]?,
+                  key: (Item) -> String?, destructive: (Item) -> Bool) -> Self {
+        var seen = Set<String>()
+        func unseen(_ item: Item) -> Bool { key(item).map { seen.insert($0).inserted } ?? true }
+        guard let configuration, !configuration.isEmpty else {
+            return Self(primary: primary.filter(unseen), more: more.filter(unseen), last: last.filter(unseen))
+        }
+        let enabled = configuration.compactMap { $0.section != .hidden && object.optionalTools.contains($0.id) ? $0.id : nil }
+        let extra = enabled.isEmpty ? [] : makeOptional?(enabled) ?? optional
+        let commands = Dictionary((all + extra).compactMap { item in key(item).map { ($0, item) } },
+                                  uniquingKeysWith: { first, _ in first })
+        var result = Self(primary: [])
+        for placement in configuration {
+            guard let command = commands[placement.id], unseen(command) else { continue }
+            switch object.fixedSection(for: placement.id) ?? placement.section {
+            case .primary:
+                if destructive(command) || placement.id == "trash" || last.contains(where: { key($0) == placement.id }) { result.last.append(command) }
+                else { result.primary.append(command) }
+            case .more: result.more.append(command)
+            case .hidden: break
+            }
+        }
+        result.primary += primary.filter(unseen)
+        result.more += more.filter(unseen)
+        result.last += last.filter(unseen)
+        return result
+    }
 }
+
+typealias MenuParts = MenuSections<FileCommand>
 
 extension Library {
     func effectiveMenu(_ object: MenuObject, workspaceID: UUID?) -> [MenuPlacement]? {
@@ -152,30 +200,14 @@ extension Library {
 
 extension Browser {
     func menuParts(_ object: MenuObject, defaults: MenuParts) -> MenuParts {
-        guard let configuration = library.effectiveMenu(object, workspaceID: workspaceID) else { return defaults }
-        let commands = Dictionary(defaults.all.compactMap { command in command.key.map { ($0, command) } },
-                                  uniquingKeysWith: { first, _ in first })
-        var seen: Set<String> = []
-        var result = MenuParts(primary: [])
-        for placement in configuration {
-            guard seen.insert(placement.id).inserted, let command = commands[placement.id] else { continue }
-            switch placement.section {
-            case .primary: result.primary.append(command)
-            case .more: result.more.append(command)
-            case .hidden: break
-            }
-        }
-        result.primary += defaults.primary.filter { $0.key.map { !seen.contains($0) } ?? true }
-        result.more += defaults.more.filter { $0.key.map { !seen.contains($0) } ?? true }
-        result.last += defaults.last.filter { $0.key.map { !seen.contains($0) } ?? true }
-        let destructive = result.primary.filter(\.destructive)
-        result.primary.removeAll(where: \.destructive)
-        result.last += destructive
-        return result
+        defaults.arranged(for: object, configuration: library.effectiveMenu(object, workspaceID: workspaceID),
+                          key: { $0.key }, destructive: { $0.destructive })
     }
 
     func customizeMenu(_ object: MenuObject, defaults: MenuParts = .init(primary: [])) {
-        menuEditor = MenuEditorRequest(object: object, previewParts: defaults)
+        var preview = defaults.map(MenuPreviewItem.init)
+        preview.optional = defaults.makeOptional?(object.optionalTools).map(MenuPreviewItem.init) ?? []
+        menuEditor = MenuEditorRequest(object: object, previewParts: defaults.all.isEmpty ? nil : preview)
     }
 
     func configuredMenu(_ object: MenuObject, defaults: MenuParts) -> NSMenu {

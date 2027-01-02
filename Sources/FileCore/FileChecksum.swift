@@ -7,6 +7,10 @@ public enum FileChecksum: String, CaseIterable, Identifiable, Sendable {
     public var id: Self { self }
 
     public func compute(_ reference: FileReference, cancel: CancellationFlag) throws -> String {
+        try computeVersioned(reference, cancel: cancel).digest
+    }
+
+    public func computeVersioned(_ reference: FileReference, cancel: CancellationFlag) throws -> (digest: String, identity: FileIdentity) {
         let file = try reference.resolve()
         let expected = try FileIdentity(file)
         let digest: Data
@@ -14,7 +18,7 @@ public enum FileChecksum: String, CaseIterable, Identifiable, Sendable {
         case .sha256: digest = try Self.digest(SHA256(), file: file, expected: expected, cancel: cancel)
         case .sha512: digest = try Self.digest(SHA512(), file: file, expected: expected, cancel: cancel)
         }
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return (digest.map { String(format: "%02x", $0) }.joined(), expected)
     }
 
     static func sha256(_ file: URL, expected: FileIdentity, cancel: CancellationFlag) throws -> Data {

@@ -3,11 +3,14 @@ import Carbon.HIToolbox
 import SwiftUI
 
 @MainActor
+@Observable
 final class ClipboardHotKey {
     static let shared = ClipboardHotKey()
-    static let action = "clipboardHistory"
+    nonisolated static let action = "clipboardHistory"
     private static let signature: OSType = 0x53424348
     private var handler: EventHandlerRef?
+    // Keep reporting the registration outside the temporary recording pause.
+    private(set) var isGlobal = false
     private var registration: EventHotKeyRef?
     private var keyboardObserver: NSObjectProtocol?
     private var localMonitor: Any?
@@ -53,7 +56,9 @@ final class ClipboardHotKey {
 
     private func register() {
         if let registration { UnregisterEventHotKey(registration); self.registration = nil }
-        guard !isRecordingShortcut, handler != nil, binding.isAssignable, let code = keyCode(for: binding.key) else { return }
+        guard !isRecordingShortcut else { return }
+        defer { isGlobal = registration != nil }
+        guard handler != nil, binding.isAssignable, let code = keyCode(for: binding.key) else { return }
         let flags = NSEvent.ModifierFlags(rawValue: binding.modifiers)
         let modifiers = [(NSEvent.ModifierFlags.command, cmdKey), (.option, optionKey), (.control, controlKey), (.shift, shiftKey)]
             .reduce(UInt32(0)) { $0 | (flags.contains($1.0) ? UInt32($1.1) : 0) }

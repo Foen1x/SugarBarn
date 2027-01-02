@@ -116,6 +116,7 @@ final class FileBrowserRequests {
     static let shared = FileBrowserRequests()
 
     private weak var window: NSWindow?
+    var visibleBrowser: Browser? { window?.isVisible == true ? browser : nil }
     private weak var browser: Browser?
     private var openWindow: OpenWindowAction?
     private var openingWindow = false
@@ -127,6 +128,10 @@ final class FileBrowserRequests {
         self.openWindow = openWindow
         openingWindow = false
         scheduleDelivery()
+    }
+
+    func show(_ source: Browser) {
+        if browser === source { window?.makeKeyAndOrderFront(nil) }
     }
 
     func detach(_ window: NSWindow) {

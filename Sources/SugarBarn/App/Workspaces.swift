@@ -20,6 +20,7 @@ extension Browser {
 
     func restoreWorkspace(_ snapshot: WorkspaceSnapshot) {
         guard !snapshot.tabs.isEmpty else { return }
+        for tab in tabs { tab.setVisible(false, now: .now) }
         tabs = snapshot.tabs.map(restoredTab)
         for tab in tabs {
             tab.left.useGlobalSort()

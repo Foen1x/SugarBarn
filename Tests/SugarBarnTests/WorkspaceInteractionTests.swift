@@ -20,10 +20,33 @@ final class WorkspaceInteractionTests: XCTestCase {
 
         browser.closeTab(onlyTab)
 
+        XCTAssertFalse(onlyTab.left.observing)
         XCTAssertTrue(browser.window === window)
         XCTAssertEqual(browser.tabs.count, 1)
         XCTAssertNotEqual(browser.activeID, onlyTab.id)
         XCTAssertEqual(browser.tab.left.location, browser.defaultLocation)
+    }
+
+    @MainActor
+    func testRemovedPanesStopAcceptingSurfaceUpdates() {
+        let browser = Browser()
+        let savedWorkspace = browser.library.workspace
+        defer { browser.library.workspace = savedWorkspace }
+        let tab = BrowserTab(nil, hidden: false)
+        let other = BrowserTab(nil, hidden: false)
+        browser.tabs = [tab, other]
+        browser.activeID = tab.id
+        browser.updateTabActivity()
+        browser.toggleSplit()
+        let right = tab.right
+        browser.toggleSplit()
+        XCTAssertEqual(right?.observing, false)
+        browser.closeTab(tab)
+        XCTAssertFalse(tab.left.observing)
+        XCTAssertTrue(other.left.observing)
+        browser.restoreWorkspace(browser.workspaceSnapshot())
+        XCTAssertFalse(other.left.observing)
+        XCTAssertTrue(browser.pane.observing)
     }
 
     @MainActor

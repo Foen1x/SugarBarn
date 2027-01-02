@@ -47,14 +47,8 @@ private struct WorkspaceLayout: View {
     private var bottomModules: [WorkspaceModule] { browser.visibleWorkspaceModules(in: .bottom) }
 
     private var contentMinimumWidth: CGFloat {
-        let left = PaneContainer.minimumWidth(for: browser.tab.left)
-        let right = browser.tab.split ? browser.tab.right.map { PaneContainer.minimumWidth(for: $0) + 3 } : nil
-        let fileArea = left + (right ?? 0)
-        let side = sideModules.isEmpty ? 0.0 : 227.0
-        let bottom = Double(bottomModules.count) * 180 + 4
         let toolbar = browser.library.effectiveToolbar(workspaceID: browser.workspaceID)
-        let toolbarWidth = toolbar.minimumWidthForLayoutGroups + 18
-        return max(455, toolbarWidth, fileArea + side, bottom)
+        return max(browser.minimumToolbarArea(split: browser.tab.split), toolbar.minimumWidthForLayoutGroups) + 18
     }
 
     private var windowMinimumHeight: CGFloat {
@@ -62,17 +56,18 @@ private struct WorkspaceLayout: View {
     }
 
     var body: some View {
+        let minimumWidth = contentMinimumWidth
         VStack(spacing: 0) {
             WorkspaceTabBar(browser: browser)
             Divider().opacity(style == .fluent ? 0 : 1)
-            workspaceContent
+            workspaceContent(minimumWidth: minimumWidth)
         }
-        .frame(minWidth: contentMinimumWidth + 175, minHeight: windowMinimumHeight)
+        .frame(minWidth: minimumWidth + 175, minHeight: windowMinimumHeight)
         .background(theme.windowColor)
         .ignoresSafeArea(.container, edges: .top)
     }
 
-    private var workspaceContent: some View {
+    private func workspaceContent(minimumWidth: CGFloat) -> some View {
         HSplitView {
             Sidebar(browser: browser)
                 .frame(minWidth: 170, idealWidth: 210, maxWidth: 310, maxHeight: .infinity)
@@ -131,7 +126,7 @@ private struct WorkspaceLayout: View {
                 Divider().opacity(style == .fluent ? 0 : 1)
                 WorkspaceStatusBar(browser: browser)
             }
-            .frame(minWidth: contentMinimumWidth, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: minimumWidth, maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
         }
     }
@@ -482,12 +477,9 @@ private struct PaneFileRows: View {
                     fileIconThemeRevision: FileIconThemeStore.shared.revision,
                     listLayout: pane.effectiveListLayout, thumbnailScale: pane.thumbnailScale,
                     awaitingRows: !pane.hasRows && pane.loading && !pane.hasSearch && pane.hasDirectory)
-            .id(SurfaceIdentifier(pane: pane.id, mode: pane.surfaceLayout))
-    }
-
-    private struct SurfaceIdentifier: Hashable {
-        var pane: UUID
-        var mode: FileSurfaceLayout
+            // The position in the split view owns the control. A compatible tab
+            // replaces its data and restores the pane's own interaction state.
+            .id(pane.surfaceLayout)
     }
 }
 
@@ -701,5 +693,15 @@ private struct WindowLifecycle: NSViewRepresentable {
             if let observer { NotificationCenter.default.removeObserver(observer) }
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         }
+    }
+}
+
+extension Browser {
+    func minimumToolbarArea(split: Bool) -> CGFloat {
+        let left = PaneContainer.minimumWidth(for: tab.left)
+        let right = split ? (tab.right.map(PaneContainer.minimumWidth(for:)) ?? left) + 3 : 0
+        let side = visibleWorkspaceModules(in: .right).isEmpty ? 0.0 : 227.0
+        let bottom = Double(visibleWorkspaceModules(in: .bottom).count) * 180 + 4
+        return max(455, left + right + side, bottom) - 18
     }
 }

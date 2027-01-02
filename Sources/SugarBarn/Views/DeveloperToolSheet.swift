@@ -6,7 +6,7 @@ struct DeveloperToolRequest: Identifiable {
     enum Tool {
         case git(FileReference)
         case checksum([FileReference])
-        case diff([FileReference])
+        case diff([DiffEndpoint])
     }
 
     let id = UUID()
@@ -14,37 +14,76 @@ struct DeveloperToolRequest: Identifiable {
 }
 
 extension Browser {
-    func gitStatusCommand() -> FileCommand {
-        let directory = pane.resourceLibraryID == nil ? pane.directory : nil
-        return FileCommand(title: "Git 状态…", icon: "point.3.connected.trianglepath.dotted", reason: directory == nil ? "请打开实际目录" : nil) {
-            if let directory {
+    func addingDeveloperTools(to defaults: MenuParts, pane: Pane, entries: [FileEntry]) -> MenuParts {
+        guard pane.remoteLocation == nil else { return defaults }
+        var parts = defaults
+        parts.makeOptional = { [weak self, weak pane] keys in
+            guard let self, let pane, pane.remoteLocation == nil else { return [] }
+            let refs = entries.map { FileReference($0.url) }
+            return keys.compactMap { key in
+                let command: FileCommand
+                switch key {
+                case "gitStatus":
+                    let root = entries.isEmpty ? pane.directory : nil
+                    command = self.gitStatusCommand(pane: pane, entries: entries)
+                        .validating(root.map { [FileReference($0, follow: true)] } ?? [])
+                case "checksum": command = self.checksumCommand(pane: pane, entries: entries)
+                case "externalDiff": command = self.externalDiffCommand(pane: pane, entries: entries)
+                default: return nil
+                }
+                return command.validating(refs)
+            }
+        }
+        return parts
+    }
+
+    func gitStatusCommand() -> FileCommand { gitStatusCommand(pane: pane, entries: []) }
+
+    func gitStatusCommand(pane: Pane, entries: [FileEntry]) -> FileCommand {
+        let roots = Set(entries.map { ($0.browsable ? $0.url : $0.url.deletingLastPathComponent()).standardizedFileURL })
+        let directory = roots.isEmpty ? (pane.resourceLibraryID == nil ? pane.directory : nil) : roots.first
+        let reason = pane.remoteLocation != nil ? "仅支持本机目录" :
+            roots.count > 1 ? "请选择同一目录中的文件或一个文件夹" : directory == nil ? "请打开实际目录" : nil
+        return FileCommand(title: "Git 状态…", icon: "point.3.connected.trianglepath.dotted", key: "gitStatus",
+                           reason: reason, detail: directory?.path) {
+            if let directory, reason == nil {
                 self.developerToolRequest = DeveloperToolRequest(tool: .git(FileReference(directory, follow: true)))
             }
         }
     }
 
-    func checksumCommand() -> FileCommand {
-        let selected = pane.selected
-        let reason = selected.isEmpty ? "请选择文件" :
-            selected.contains { $0.isDirectory || $0.isAlias || $0.isLink } ? "请选择普通文件" : nil
-        return FileCommand(title: "计算校验和…", icon: "number", reason: reason) {
-            self.developerToolRequest = DeveloperToolRequest(tool: .checksum(selected.map { FileReference($0.url) }))
+    func checksumCommand() -> FileCommand { checksumCommand(pane: pane, entries: pane.selected) }
+
+    private func checksumCommand(pane: Pane, entries: [FileEntry]) -> FileCommand {
+        let reason = pane.remoteLocation != nil ? "仅支持本机文件" : entries.isEmpty ? "请选择文件" :
+            entries.contains { $0.isDirectory || $0.isAlias || $0.isLink } ? "请选择普通文件，不含文件夹、替身或链接" : nil
+        return FileCommand(title: "计算校验和…", icon: "number", key: "checksum", reason: reason) {
+            guard reason == nil else { return }
+            self.developerToolRequest = DeveloperToolRequest(tool: .checksum(entries.map { FileReference($0.url) }))
         }
     }
 
-    func externalDiffCommand() -> FileCommand {
-        let active = pane.selected
+    func externalDiffCommand() -> FileCommand { externalDiffCommand(pane: pane, entries: pane.selected) }
+
+    private func externalDiffCommand(pane: Pane, entries active: [FileEntry]) -> FileCommand {
+        let right = pane === tab.right
+        let other = tab.split ? (right ? tab.left : tab.right) : nil
         let opposite = other?.selected ?? []
-        let urls: [URL]
-        if active.count == 1, opposite.count == 1 { urls = [active[0].url, opposite[0].url] }
-        else if active.count == 2 { urls = active.map(\.url) }
+        let here: DiffEndpoint.Source = right ? .right : .left
+        var urls: [(URL, DiffEndpoint.Source)] = []
+        if active.count == 1, opposite.count == 1 {
+            urls = [(active[0].url, here), (opposite[0].url, right ? .left : .right)]
+        } else if active.count == 2 { urls = active.map { ($0.url, here) } }
         else if active.isEmpty, let left = tab.left.directory, let right = tab.right?.directory, tab.split,
                 tab.left.resourceLibraryID == nil, tab.right?.resourceLibraryID == nil {
-            urls = [left, right]
-        } else { urls = active.count == 1 ? [active[0].url] : [] }
-        return FileCommand(title: "使用外部工具比较…", icon: "arrow.left.arrow.right") {
-            self.developerToolRequest = DeveloperToolRequest(tool: .diff(urls.map { FileReference($0, follow: true) }))
-        }
+            urls = [(left, .left), (right, .right)]
+        } else if active.count == 1 { urls = [(active[0].url, here)] }
+        let reason = pane.remoteLocation != nil || (other?.remoteLocation != nil && active.count < 2)
+            ? "外部比较仅支持本机项目" : active.count > 2 ? "请最多选择两个项目" : nil
+        let items = urls.map { DiffEndpoint($0.0, source: $0.1) }
+        return FileCommand(title: "使用外部工具比较…", icon: "arrow.left.arrow.right", key: "externalDiff", reason: reason) {
+            if reason == nil { self.developerToolRequest = DeveloperToolRequest(tool: .diff(items)) }
+        }.validating(items.map(\.file))
     }
 }
 
@@ -70,18 +109,29 @@ private struct GitStatusSheet: View {
     @State private var result: GitWorkingTree?
     @State private var error: String?
     @State private var selection: String?
+    @State private var path = ""
+    @State private var conflictsOnly = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
+            let entries = result?.filtered(path: path, conflictsOnly: conflictsOnly) ?? []
+            let selected = entries.first { $0.id == selection }
             Text("Git 状态").font(.title2)
+            HStack {
+                TextField("筛选路径或原路径", text: $path).accessibilityLabel("筛选路径或原路径")
+                Toggle("只看冲突", isOn: $conflictsOnly)
+                if let result { Text("\(entries.count) / \(result.entries.count)").monospacedDigit() }
+            }
             Text(directory.location.url.path).font(.caption).textSelection(.enabled)
             if let result {
                 LabeledContent("仓库", value: result.repository.path).textSelection(.enabled)
                 if let branch = result.branch { LabeledContent("分支", value: branch).textSelection(.enabled) }
                 if result.entries.isEmpty {
-                    ContentUnavailableView("当前目录没有待提交的变更", systemImage: "checkmark.circle")
+                    statusMessage("当前目录没有待提交的变更", icon: "checkmark.circle")
+                } else if entries.isEmpty {
+                    statusMessage("没有匹配的变更", icon: "magnifyingglass")
                 } else {
-                    Table(result.entries, selection: $selection) {
+                    Table(entries, selection: $selection) {
                         TableColumn("相对仓库的路径") { entry in
                             let title = entry.previousPath.map { "\($0) → \(entry.path)" } ?? entry.path
                             if entry.isConflict {
@@ -96,22 +146,21 @@ private struct GitStatusSheet: View {
                     }
                 }
             } else if let error {
-                ContentUnavailableView("无法读取 Git 状态", systemImage: "exclamationmark.circle", description: Text(error))
+                statusMessage("无法读取 Git 状态", icon: "exclamationmark.circle", detail: error)
             } else {
                 ProgressView("正在读取工作树…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             HStack {
                 Button("刷新", action: refresh)
-                if let entry = result?.entries.first(where: { $0.id == selection }), let result {
-                    Button("在文件列表中显示") {
-                        let item = result.repository.appendingPathComponent(entry.path)
-                        dismiss()
-                        DispatchQueue.main.async {
-                            if (try? FileIdentity(item)) != nil { browser.locate(item) }
-                            else { browser.go(item.deletingLastPathComponent()) }
-                        }
+                let target = selected.flatMap { result?.destination(for: $0) }
+                Button(target?.parent == true ? "显示最近存在的父目录" : "在文件列表中显示") {
+                    guard let selected, let target = result?.destination(for: selected) else { return }
+                    dismiss()
+                    DispatchQueue.main.async {
+                        if target.parent { browser.go(target.url) }
+                        else { browser.locate(target.url) }
                     }
-                }
+                }.disabled(target == nil)
                 Spacer()
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -120,6 +169,16 @@ private struct GitStatusSheet: View {
         .frame(width: 720, height: 470)
         .task(id: generation) { await readStatus() }
         .onDisappear { cancellation.cancel() }
+    }
+
+    // A plain label avoids an accessibility layout cycle in the macOS 14
+    // unavailable-content view when the table is replaced by an empty state.
+    private func statusMessage(_ title: String, icon: String, detail: String? = nil) -> some View {
+        VStack(spacing: 8) {
+            Label(title, systemImage: icon).font(.headline)
+            if let detail { Text(detail).textSelection(.enabled).foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func refresh() {
@@ -146,93 +205,76 @@ private struct GitStatusSheet: View {
 }
 
 private struct ChecksumSheet: View {
-    struct Row: Identifiable {
-        let id: Int
-        let path: String
-        let hash: String?
-        let error: String?
+    let browser: Browser
+    @State private var batch: ChecksumBatch
+    @Environment(\.dismiss) private var dismiss
+
+    init(browser: Browser, files: [FileReference]) {
+        self.browser = browser
+        _batch = State(initialValue: ChecksumBatch(files: files))
     }
 
-    let browser: Browser
-    let files: [FileReference]
-    @Environment(\.dismiss) private var dismiss
-    @State private var algorithm = FileChecksum.sha256
-    @State private var cancellation = CancellationFlag()
-    @State private var rows: [Row] = []
-    @State private var running = true
-    @State private var stopped = false
-
     var body: some View {
+        @Bindable var batch = batch
         VStack(alignment: .leading, spacing: 12) {
             Text("计算校验和").font(.title2)
             HStack {
-                Picker("算法", selection: $algorithm) {
+                Picker("算法", selection: Binding(get: { batch.algorithm }, set: { batch.start($0) })) {
                     ForEach(FileChecksum.allCases) { Text($0.rawValue).tag($0) }
                 }.frame(width: 230)
+                Text("已处理 \(batch.successes + batch.failures) / \(batch.files.count) · 失败 \(batch.failures) 项")
                 Spacer()
-                if running {
+                if let i = batch.current {
                     ProgressView().controlSize(.small)
-                    Button("停止") { cancellation.cancel(); running = false; stopped = true }
+                    Text(batch.files[i].location.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                    Button("停止") { batch.stop() }
+                } else {
+                    if batch.stopped { Text("已停止") }
+                    if batch.successes < batch.files.count {
+                        Button("重试失败和未处理项") { batch.start(batch.algorithm, retry: true) }
+                    }
                 }
             }
-            if !running {
-                Text("\(stopped ? "已停止" : "计算完成") · \(rows.count { $0.hash != nil }) 项完成 · \(rows.count { $0.error != nil }) 项失败 · \(files.count - rows.count) 项未处理")
-                    .font(.caption).foregroundStyle(.secondary)
+            if batch.files.count == 1 {
+                TextField("粘贴期望值（可选）", text: $batch.expected).accessibilityLabel("期望校验和")
+                Text(batch.verdict).accessibilityLabel("核对结果，" + batch.verdict)
             }
-            List(rows) { row in
+            List(batch.rows) { row in
                 VStack(alignment: .leading, spacing: 5) {
                     Text(row.path).lineLimit(1).truncationMode(.middle).help(row.path)
                     if let hash = row.hash {
                         HStack(alignment: .top) {
                             Text(hash).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                             Spacer()
-                            Button("复制校验和") { browser.copyText(hash) }
+                            Button("复制校验和") {
+                                batch.validate(row.id)
+                                if batch.rows[row.id].hash == hash { browser.copyText(hash) }
+                            }
                         }
-                    } else if let error = row.error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                    } else { Text(row.error ?? (batch.current == row.id ? "计算中" : "未处理")).font(.caption).foregroundStyle(.secondary) }
                 }
             }
             HStack {
+                Text("仅代表计算时的文件版本").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("复制 \(rows.count { $0.hash != nil }) 个结果") {
-                    browser.copyText(rows.compactMap { row in
-                        row.hash.map { hash in
-                            let path = row.path.replacingOccurrences(of: "\\", with: "\\\\")
-                                .replacingOccurrences(of: "\n", with: "\\n")
-                                .replacingOccurrences(of: "\r", with: "\\r")
-                            return (path == row.path ? "" : "\\") + hash + "  " + path
-                        }
-                    }.joined(separator: "\n"))
-                }.disabled(!rows.contains { $0.hash != nil })
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("复制 \(batch.successes) 个结果") {
+                    let text = batch.copyResults()
+                    if !text.isEmpty { browser.copyText(text) }
+                }.disabled(batch.successes == 0)
+                Button("关闭") { batch.stop(); dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(20)
-        .frame(width: 780, height: 410)
-        .task(id: algorithm) { await calculate() }
-        .onDisappear { cancellation.cancel() }
-    }
-
-    private func calculate() async {
-        cancellation.cancel()
-        let cancel = CancellationFlag()
-        cancellation = cancel
-        let algorithm = algorithm
-        rows = []
-        running = true
-        stopped = false
-        for (index, file) in files.enumerated() {
-            do {
-                let hash = try await Task.detached(priority: .userInitiated) {
-                    try algorithm.compute(file, cancel: cancel)
-                }.value
-                guard !cancel.isCancelled, !Task.isCancelled else { return }
-                rows.append(.init(id: index, path: file.location.url.path, hash: hash, error: nil))
-            } catch {
-                guard !cancel.isCancelled, !Task.isCancelled else { return }
-                rows.append(.init(id: index, path: file.location.url.path, hash: nil, error: error.localizedDescription))
+        .padding(20).frame(width: 780, height: 430)
+        .onAppear { batch.start(batch.algorithm) }
+        .onDisappear { batch.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in batch.recheck() }
+        .task {
+            guard batch.files.count == 1 else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                batch.validate(0)
             }
         }
-        running = false
     }
 }
 
@@ -264,93 +306,86 @@ struct ExternalDiffToolPicker: View {
 
 private struct ExternalDiffSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Bindable private var library = Library.shared
-    @State private var left: FileReference?
-    @State private var right: FileReference?
-    @State private var error: String?
-    @State private var launching = false
-    @State private var textMode = false
-    @State private var output: String?
-    @State private var cancellation = CancellationFlag()
+    @State private var comparison: ExternalComparison
+    @State private var invalidInput: DiffInput?
+    @State private var validationMessage = ""
+    private let library = Library.shared
 
-    init(files: [FileReference]) {
-        _left = State(initialValue: files.first)
-        _right = State(initialValue: files.dropFirst().first)
+    init(files: [DiffEndpoint]) {
+        let input = DiffInput(base: files.first, compared: files.dropFirst().first, selectedTool: Library.shared.settings.externalDiffTool)
+        _comparison = State(initialValue: ExternalComparison(input))
     }
 
     var body: some View {
+        @Bindable var model = comparison
+        let input = model.input
+        let mode = input.textMode
+        let tool = library.settings.externalDiffTool
+        let state = input.selectedTool == tool ? model.state : .idle
         VStack(alignment: .leading, spacing: 14) {
             Text("使用外部工具比较").font(.title2)
-            item("基准", reference: $left)
-            item("对照", reference: $right)
-            Picker("结果", selection: $textMode) {
+            item("基准", endpoint: $model.input.base)
+            item("对照", endpoint: $model.input.compared)
+            Picker("结果", selection: $model.input.textMode) {
                 Text("在外部窗口查看").tag(false)
                 Text("在此显示命令输出").tag(true)
             }.pickerStyle(.segmented)
-            ExternalDiffToolPicker(systemToolLabel: textMode ? "系统 diff" : "FileMerge（opendiff）")
-            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-            if let output {
+            ExternalDiffToolPicker(systemToolLabel: mode ? "系统 diff" : "FileMerge（opendiff）")
+            switch state {
+            case .finished(let output):
                 ScrollView([.vertical, .horizontal]) {
                     Text(output).font(.system(.caption, design: .monospaced))
                         .fixedSize(horizontal: true, vertical: false).textSelection(.enabled)
                 }.frame(height: 310)
+            case .failed(let message): Text(message).foregroundStyle(.red).textSelection(.enabled)
+            case .stopped: Text("已停止").foregroundStyle(.secondary)
+            case .idle: EmptyView()
+            case .running: ProgressView(mode ? "正在比较…" : "正在启动…").controlSize(.small)
+            }
+            if invalidInput == input && state == .idle {
+                Text(validationMessage).foregroundStyle(.red).textSelection(.enabled)
             }
             HStack {
-                Button("交换两项") { (left, right) = (right, left) }.disabled(left == nil && right == nil)
+                Button("交换两项") {
+                    var next = model.input
+                    (next.base, next.compared) = (next.compared, next.base)
+                    model.input = next
+                }.disabled(input.base == nil && input.compared == nil)
                 Spacer()
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(launching ? "正在比较…" : textMode ? "比较" : "打开比较", action: launch)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(launching || left == nil || right == nil || left?.location.url.path == right?.location.url.path)
+                if state == .running && mode { Button("停止") { model.invalidate(stopped: true) } }
+                Button("关闭") { model.invalidate(); dismiss() }.keyboardShortcut(.cancelAction)
+                Button(mode ? "比较" : "打开比较") {
+                    model.start(isCurrent: { library.settings.externalDiffTool == tool }, opened: { dismiss() })
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(state == .running || invalidInput == input || input.base == nil || input.compared == nil || input.selectedTool != tool)
             }
         }
         .padding(20).frame(width: 650)
-        .onDisappear { cancellation.cancel() }
+        .onChange(of: tool, initial: true) { _, value in model.input.selectedTool = value }
+        .task(id: input) {
+            invalidInput = nil
+            guard input.base != nil && input.compared != nil else { return }
+            do {
+                _ = try await Task.detached { try input.paths() }.value
+            } catch {
+                guard !Task.isCancelled, model.input == input else { return }
+                validationMessage = error.localizedDescription
+                invalidInput = input
+            }
+        }
+        .onDisappear { model.invalidate() }
     }
 
-    private func item(_ label: String, reference: Binding<FileReference?>) -> some View {
-        LabeledContent(label) {
-            Button(reference.wrappedValue?.location.url.path ?? "选择文件或文件夹…") {
+    private func item(_ label: String, endpoint: Binding<DiffEndpoint?>) -> some View {
+        let entry = endpoint.wrappedValue
+        return LabeledContent(label + (entry.map { " · " + $0.source.rawValue } ?? "")) {
+            Button(entry?.file.location.url.path ?? "选择文件或文件夹…") {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = true
-                panel.directoryURL = reference.wrappedValue?.location.url.deletingLastPathComponent()
-                if panel.runModal() == .OK, let url = panel.url { reference.wrappedValue = FileReference(url, follow: true) }
+                panel.directoryURL = entry?.file.location.url.deletingLastPathComponent()
+                if panel.runModal() == .OK, let url = panel.url { endpoint.wrappedValue = DiffEndpoint(url, source: .manual) }
             }.lineLimit(1).truncationMode(.middle)
-        }
-    }
-
-    private func launch() {
-        guard let left, let right else { return }
-        launching = true
-        error = nil
-        output = nil
-        let selected = library.settings.externalDiffTool
-        let textMode = textMode
-        let tool = selected ?? URL(fileURLWithPath: textMode ? "/usr/bin/diff" : "/usr/bin/opendiff")
-        let cancel = cancellation
-        Task {
-            defer { launching = false }
-            do {
-                let content = try await Task.detached(priority: .userInitiated) { () -> String? in
-                    let source = try left.resolve()
-                    let target = try right.resolve()
-                    let first = try FileIdentity(source, follow: true)
-                    let second = try FileIdentity(target, follow: true)
-                    guard !first.sameObject(as: second), first.directory == second.directory else {
-                        throw FileProblem("请选择两个不同文件，或两个不同文件夹。")
-                    }
-                    if textMode {
-                        return try ExternalDiffTool.text(tool, compared: [source, target], systemDiff: selected == nil, cancel: cancel)
-                    }
-                    try ExternalDiffTool.launch(tool, compared: [source, target])
-                    return nil
-                }.value
-                if let content { output = content }
-                else { dismiss() }
-            } catch {
-                if !cancel.isCancelled { self.error = error.localizedDescription }
-            }
         }
     }
 }
@@ -373,7 +408,9 @@ enum ExternalDiffTool {
         }
         let output = String(decoding: result.output, as: UTF8.self)
         if !diagnostics.isEmpty { return output + (output.isEmpty ? "" : "\n") + diagnostics }
-        return output.isEmpty ? "比较工具未输出差异。" : output
+        if !output.isEmpty { return output }
+        if systemDiff { return result.code == 0 ? "两项一致，未发现差异。" : "两项存在差异。" }
+        return "工具未输出差异信息，无法判断两项是否一致。"
     }
 
     static func launch(_ executable: URL, compared: [URL]) throws {
@@ -398,7 +435,7 @@ enum ExternalDiffTool {
                 guard task.terminationStatus != 0 else { return }
                 let diagnostic = (try? String(contentsOf: diagnostics, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let reason = diagnostic.flatMap { $0.isEmpty ? nil : $0 } ?? "比较工具退出状态 \(task.terminationStatus)。"
-                Task { @MainActor in showError("外部比较工具未能完成", reason) }
+                Task { @MainActor in showError("外部比较工具未能完成", compared.map(\.lastPathComponent).joined(separator: " ↔ ") + "\n" + reason) }
             }
             try process.run()
         } catch {

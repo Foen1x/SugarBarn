@@ -339,7 +339,7 @@ struct Sidebar: View {
         HStack {
             section(SidebarSection.remote.title)
             Spacer()
-            Button("远程连接设置", systemImage: "plus") { editRemote(nil) }
+            Button("添加远程位置", systemImage: "plus") { editRemote(nil) }.help("添加远程位置")
                 .labelStyle(.iconOnly).buttonStyle(AppButtonStyle.borderless).padding(.top, 9)
         }
         ForEach(browser.library.remoteMappings) { mapping in
@@ -402,11 +402,10 @@ struct Sidebar: View {
     }
 
     private func editRemote(_ id: UUID?) {
-        browser.library.preferencesSection = .remote
-        browser.library.editingRemoteMaps = true
-        browser.library.selectedRemoteMapID = id
-        if id == nil { browser.library.newRemoteMapRequest += 1 }
-        openSettings()
+        let setup = browser.library.remoteSetup
+        if let id {
+            if setup.manage(mapping: id) { openSettings() }
+        } else if setup.begin(RemoteSetupRequest(browser), in: browser) { openSettings() }
     }
 
     @ViewBuilder

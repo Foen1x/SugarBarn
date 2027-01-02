@@ -4,7 +4,7 @@ import Foundation
 struct RemotePairingRequest: Identifiable {
     enum Choice {
         case mappings([RemoteMapping], local: URL, tabID: UUID, sourcePaneID: UUID)
-        case address([RemoteMapping], RemotePath, paneID: UUID, navigation: Int)
+        case address([RemoteMapping], RemoteSetupRequest)
         case missing(RemoteMapping, wanted: RemotePath, parent: RemotePath, tabID: UUID, sourcePaneID: UUID, writeRestriction: String?)
         case localMissing(URL, parent: FileReference, root: FileReference, mapping: RemoteMapping, source: RemoteLocation,
                           tabID: UUID, sourcePaneID: UUID)
@@ -57,37 +57,32 @@ extension Browser {
         guard !address.hasPrefix("/"), !address.hasPrefix("~"),
               address.lowercased().hasPrefix("sftp://") || address.lowercased().hasPrefix("scp://") || address.contains(":/") else { return false }
         let requested = try RemoteAddress(address)
-        let target = pane
-        let navigation = target.scrollRequest
-        let candidates = library.remoteMappings.filter(\.enabled)
+        let origin = RemoteSetupRequest(self)
         let connections = library.sshConnections
         let flag = CancellationFlag()
-        let matches = await withTaskCancellationHandler {
+        let endpoints = await withTaskCancellationHandler {
             await Task.detached {
-                let connectionIDs = Set(candidates.map(\.connectionID))
-                let matchingIDs = Set(connections.filter { connection in
-                    guard !flag.isCancelled, connectionIDs.contains(connection.id),
-                          let endpoint = try? connection.resolve(cancel: flag) else { return false }
-                        return requested.matches(connection: connection, endpoint: endpoint)
-                }.map(\.id))
-                return candidates.filter { matchingIDs.contains($0.connectionID) }
+                var matches: [UUID: SSHResolvedEndpoint] = [:]
+                for connection in connections {
+                    guard !flag.isCancelled else { break }
+                    if let endpoint = try? connection.resolve(cancel: flag), requested.matches(connection: connection, endpoint: endpoint) {
+                        matches[connection.id] = endpoint
+                    }
+                }
+                return matches
             }.value
         } onCancel: { flag.cancel() }
         try Task.checkCancellation()
-        guard pane === target, target.scrollRequest == navigation else { throw CancellationError() }
-        let current = matches.filter { mapping in
-            library.remoteMappings.contains(mapping) && connections.contains { connection in
-                connection.id == mapping.connectionID && library.sshConnections.contains(connection)
-            }
-        }
-        guard !current.isEmpty else { throw FileProblem("找不到可用的远程映射，请在「设置 → 远程位置」检查配置。") }
-        let contained = current.filter { requested.path.relative(to: $0.remoteRoot) != nil }
-        let depth = contained.map { $0.remoteRoot.components.count }.max()
-        let nearest = depth.map { maxDepth in contained.filter { $0.remoteRoot.components.count == maxDepth } } ?? current
-        if nearest.count == 1, let mapping = nearest.first {
-            openRemoteAddress(requested.path, mapping: mapping, paneID: target.id, navigation: navigation)
+        guard origin.current(in: self), connections == library.sshConnections else { throw CancellationError() }
+        let request = RemoteSetupRequest(self, address: requested, matches: endpoints)
+        let matches = library.remoteMappings.filter { endpoints[$0.connectionID] != nil }
+        let nearest = RemoteSetupRequest.nearest(matches, to: requested.path)
+        let enabled = nearest.filter(\.enabled)
+        if enabled.isEmpty { throw RemoteSuggestion(request: request, disabled: nearest) }
+        if enabled.count == 1, let mapping = enabled.first {
+            openRemoteAddress(requested.path, mapping: mapping, paneID: request.pane, navigation: request.navigation)
         } else {
-            remotePairingRequest = RemotePairingRequest(choice: .address(nearest, requested.path, paneID: target.id, navigation: navigation))
+            remotePairingRequest = RemotePairingRequest(choice: .address(enabled, request))
         }
         return true
     }
